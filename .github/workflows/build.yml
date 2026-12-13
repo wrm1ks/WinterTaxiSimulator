@@ -1,0 +1,357 @@
+name: Build Winter Taxi Simulator APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main" ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Java and Android SDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Configure Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Install Godot 4.4.1 and export templates
+        shell: bash
+        run: |
+          set -euo pipefail
+          GODOT_VERSION="4.4.1"
+          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip" -O godot.zip
+          unzip -q godot.zip -d godot-bin
+          GODOT_BIN="$(find godot-bin -type f -name 'Godot_v*' | head -n 1)"
+          sudo install -m 0755 "$GODOT_BIN" /usr/local/bin/godot
+
+          wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz" -O templates.tpz
+          mkdir -p "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          unzip -q templates.tpz -d templates-unpacked
+          cp -a templates-unpacked/templates/. "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/"
+
+      - name: Generate Godot project from this workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p scenes scripts
+
+          cat > project.godot <<'GODOT_PROJECT'
+          config_version=5
+
+          [application]
+          config/name="Winter Taxi Simulator"
+          run/main_scene="res://scenes/Main.tscn"
+          config/features=PackedStringArray("4.4", "GL Compatibility")
+          config/description="Зимний 3D-симулятор российского такси"
+
+          [display]
+          window/size/viewport_width=1280
+          window/size/viewport_height=720
+          window/handheld/orientation=0
+          window/stretch/mode="canvas_items"
+
+          [rendering]
+          renderer/rendering_method="gl_compatibility"
+          renderer/rendering_method.mobile="gl_compatibility"
+          textures/default_filters/use_nearest_mipmap_filter=false
+          environment/defaults/default_clear_color=Color(0.55, 0.68, 0.78, 1)
+
+          [physics]
+          3d/default_gravity=9.8
+          GODOT_PROJECT
+
+          cat > scenes/Main.tscn <<'GODOT_SCENE'
+          [gd_scene load_steps=2 format=3]
+
+          [ext_resource type="Script" path="res://scripts/main.gd" id="1"]
+
+          [node name="Main" type="Node3D"]
+          script = ExtResource("1")
+          GODOT_SCENE
+
+          cat > scripts/main.gd <<'GODOT_MAIN'
+          extends Node3D
+
+          const CarScript = preload("res://scripts/player_car.gd")
+
+          func _ready() -> void:
+              for action in ["left", "right", "gas", "brake"]:
+                  if not InputMap.has_action(action):
+                      InputMap.add_action(action)
+              _create_environment()
+              _create_city()
+              _create_taxi()
+              _create_touch_ui()
+
+          func _create_environment() -> void:
+              var world := WorldEnvironment.new()
+              var env := Environment.new()
+              env.background_mode = Environment.BG_SKY
+              var sky := Sky.new()
+              var sky_mat := ProceduralSkyMaterial.new()
+              sky_mat.sky_top_color = Color(0.20, 0.34, 0.50)
+              sky_mat.sky_horizon_color = Color(0.72, 0.80, 0.87)
+              sky_mat.ground_bottom_color = Color(0.40, 0.48, 0.55)
+              sky_mat.ground_horizon_color = Color(0.72, 0.80, 0.87)
+              sky.sky_material = sky_mat
+              env.sky = sky
+              env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+              env.ambient_light_color = Color(0.68, 0.76, 0.86)
+              env.ambient_light_energy = 0.85
+              env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+              world.environment = env
+              add_child(world)
+
+              var sun := DirectionalLight3D.new()
+              sun.rotation_degrees = Vector3(-48, -32, 0)
+              sun.light_energy = 1.15
+              sun.shadow_enabled = true
+              sun.directional_shadow_max_distance = 90.0
+              add_child(sun)
+
+          func _create_city() -> void:
+              _box("Snow field", Vector3(0, -0.55, 0), Vector3(180, 1, 180), Color(0.82, 0.88, 0.93), true)
+              _box("Asphalt road", Vector3(0, 0.02, 0), Vector3(14, 0.12, 150), Color(0.15, 0.18, 0.21), true)
+
+              for z in range(-65, 75, 12):
+                  _box("Road marking", Vector3(0, 0.09, z), Vector3(0.20, 0.025, 5), Color(0.88, 0.88, 0.82), false)
+
+              for side in [-1, 1]:
+                  for i in range(5):
+                      var z := -48.0 + float(i) * 24.0
+                      var h := 12.0 + float((i % 3) * 3)
+                      var x := float(side) * 24.0
+                      _box("Apartment building", Vector3(x, h * 0.5 - 0.2, z), Vector3(17, h, 18), Color(0.47 + 0.035 * float(i % 2), 0.52, 0.58), true)
+                      _add_windows(x, h, z)
+
+                  for i in range(18):
+                      var z := -70.0 + float(i) * 8.0
+                      _box("Snowbank", Vector3(float(side) * 9.0, 0.20, z), Vector3(2.0, 0.4, 5.0), Color(0.91, 0.95, 0.98), true)
+
+          func _add_windows(x: float, h: float, z: float) -> void:
+              var window_material := _material(Color(0.12, 0.20, 0.28), 0.25)
+              for floor_index in range(1, int(h / 3.0)):
+                  for column in range(4):
+                      var win := MeshInstance3D.new()
+                      var mesh := BoxMesh.new()
+                      var front := column % 2 == 0
+                      mesh.size = Vector3(1.25, 1.1, 0.08) if front else Vector3(0.08, 1.1, 1.25)
+                      win.mesh = mesh
+                      win.material_override = window_material
+                      win.position = Vector3(x - 6.0 + float(column) * 4.0, float(floor_index) * 3.0, z - 9.1 if front else z + 9.1)
+                      add_child(win)
+
+          func _create_taxi() -> void:
+              var car := CharacterBody3D.new()
+              car.name = "Taxi"
+              car.set_script(CarScript)
+              var collision := CollisionShape3D.new()
+              var shape := BoxShape3D.new()
+              shape.size = Vector3(2.0, 1.25, 4.2)
+              collision.shape = shape
+              collision.position.y = 0.55
+              car.add_child(collision)
+              car.position = Vector3(0, 0.7, 24)
+              add_child(car)
+              _build_car_visual(car)
+
+              var camera := Camera3D.new()
+              camera.name = "Camera"
+              camera.position = Vector3(0, 4.2, 9.5)
+              camera.rotation_degrees = Vector3(17, 0, 0)
+              camera.current = true
+              car.add_child(camera)
+
+          func _build_car_visual(car: Node3D) -> void:
+              _car_box(car, Vector3(0, 0.45, 0), Vector3(2.0, 0.65, 4.2), Color(0.82, 0.84, 0.86))
+              _car_box(car, Vector3(0, 1.0, -0.25), Vector3(1.65, 0.75, 2.05), Color(0.12, 0.20, 0.27))
+              _car_box(car, Vector3(0, 1.4, 0.05), Vector3(0.75, 0.16, 0.42), Color(0.96, 0.70, 0.08))
+              for x in [-1.0, 1.0]:
+                  for z in [-1.35, 1.35]:
+                      var wheel := MeshInstance3D.new()
+                      var wheel_mesh := CylinderMesh.new()
+                      wheel_mesh.top_radius = 0.38
+                      wheel_mesh.bottom_radius = 0.38
+                      wheel_mesh.height = 0.22
+                      wheel.mesh = wheel_mesh
+                      wheel.rotation_degrees.z = 90
+                      wheel.position = Vector3(x, 0.0, z)
+                      wheel.material_override = _material(Color(0.045, 0.05, 0.06), 0.9)
+                      car.add_child(wheel)
+
+          func _car_box(parent: Node3D, pos: Vector3, size: Vector3, color: Color) -> void:
+              var instance := MeshInstance3D.new()
+              var mesh := BoxMesh.new()
+              mesh.size = size
+              instance.mesh = mesh
+              instance.position = pos
+              instance.material_override = _material(color, 0.35)
+              parent.add_child(instance)
+
+          func _box(label: String, pos: Vector3, size: Vector3, color: Color, collision: bool) -> void:
+              var parent: Node3D = self
+              if collision:
+                  var body := StaticBody3D.new()
+                  body.name = label
+                  add_child(body)
+                  var collider := CollisionShape3D.new()
+                  var box_shape := BoxShape3D.new()
+                  box_shape.size = size
+                  collider.shape = box_shape
+                  collider.position = pos
+                  body.add_child(collider)
+                  parent = body
+              var instance := MeshInstance3D.new()
+              var mesh := BoxMesh.new()
+              mesh.size = size
+              instance.mesh = mesh
+              instance.position = pos
+              instance.material_override = _material(color, 0.88)
+              parent.add_child(instance)
+
+          func _material(color: Color, roughness: float) -> StandardMaterial3D:
+              var material := StandardMaterial3D.new()
+              material.albedo_color = color
+              material.roughness = roughness
+              return material
+
+          func _create_touch_ui() -> void:
+              var layer := CanvasLayer.new()
+              add_child(layer)
+              var title_panel := PanelContainer.new()
+              title_panel.position = Vector2(18, 18)
+              title_panel.custom_minimum_size = Vector2(260, 54)
+              layer.add_child(title_panel)
+              var title := Label.new()
+              title.text = "WINTER TAXI  •  ALPHA 0.1.0"
+              title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+              title_panel.add_child(title)
+
+              _add_hold_button(layer, "◀", Vector2(28, 570), "left")
+              _add_hold_button(layer, "▶", Vector2(142, 570), "right")
+              _add_hold_button(layer, "ГАЗ", Vector2(1030, 570), "gas")
+              _add_hold_button(layer, "ТОРМОЗ", Vector2(900, 570), "brake")
+
+          func _add_hold_button(layer: CanvasLayer, caption: String, pos: Vector2, action: String) -> void:
+              var button := Button.new()
+              button.text = caption
+              button.position = pos
+              button.custom_minimum_size = Vector2(105, 92)
+              button.modulate = Color(1, 1, 1, 0.86)
+              button.button_down.connect(func(): Input.action_press(action))
+              button.button_up.connect(func(): Input.action_release(action))
+              layer.add_child(button)
+          GODOT_MAIN
+
+          cat > scripts/player_car.gd <<'GODOT_CAR'
+          extends CharacterBody3D
+
+          const MAX_SPEED := 24.0
+          const ACCELERATION := 9.0
+          const BRAKING := 20.0
+          const DRAG := 2.8
+          const STEER_SPEED := 1.45
+
+          var forward_speed := 0.0
+
+          func _physics_process(delta: float) -> void:
+              var gas := Input.is_action_pressed("gas")
+              var brake := Input.is_action_pressed("brake")
+              var left := Input.is_action_pressed("left")
+              var right := Input.is_action_pressed("right")
+
+              if gas:
+                  forward_speed = move_toward(forward_speed, MAX_SPEED, ACCELERATION * delta)
+              elif brake:
+                  forward_speed = move_toward(forward_speed, 0.0, BRAKING * delta)
+              else:
+                  forward_speed = move_toward(forward_speed, 0.0, DRAG * delta)
+
+              var steering := float(right) - float(left)
+              if absf(forward_speed) > 0.5:
+                  rotation.y -= steering * STEER_SPEED * delta * clampf(absf(forward_speed) / 8.0, 0.25, 1.0)
+
+              var forward := -global_transform.basis.z
+              velocity.x = forward.x * forward_speed
+              velocity.z = forward.z * forward_speed
+              velocity.y -= 9.8 * delta
+              move_and_slide()
+          GODOT_CAR
+
+          cat > export_presets.cfg <<'GODOT_EXPORT'
+          [preset.0]
+
+          name="Android"
+          platform="Android"
+          runnable=true
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path="build/WinterTaxiSimulator.apk"
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          encrypt_pck=false
+          encrypt_directory=false
+
+          [preset.0.options]
+
+          custom_template/debug=""
+          custom_template/release=""
+          gradle_build/use_gradle_build=false
+          gradle_build/gradle_build_directory=""
+          gradle_build/android_source_template=""
+          architectures/armeabi-v7a=false
+          architectures/arm64-v8a=true
+          architectures/x86=false
+          architectures/x86_64=false
+          version/code=1
+          version/name="0.1.0"
+          package/unique_name="com.wrm1ks.wintertaxisimulator"
+          package/name="Winter Taxi Simulator"
+          package/signed=true
+          screen/immersive_mode=true
+          GODOT_EXPORT
+
+      - name: Configure Godot Android SDK paths
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.config/godot"
+          cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+          [resource]
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          EOF
+
+      - name: Import and validate project
+        run: godot --headless --editor --path . --quit
+
+      - name: Export Android APK
+        run: |
+          mkdir -p build
+          godot --headless --path . --export-debug "Android" build/WinterTaxiSimulator.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Winter-Taxi-Simulator-0.1.0
+          path: build/WinterTaxiSimulator.apk
+          if-no-files-found: error
+          retention-days: 14
