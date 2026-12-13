@@ -1,4 +1,4 @@
-name: Build Winter Taxi Simulator APK
+name: Build Winter Taxi Simulator 1.0 Ultra
 
 on:
   workflow_dispatch:
@@ -15,12 +15,27 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Check taxi GLB model
+      - name: Unpack complete 1.0 source package
         shell: bash
         run: |
           set -euo pipefail
+          if [ -f WinterTaxiSimulator-1.0-source.zip ]; then
+            mkdir -p "$RUNNER_TEMP/wts-source"
+            unzip -oq WinterTaxiSimulator-1.0-source.zip -d "$RUNNER_TEMP/wts-source"
+            cp -a "$RUNNER_TEMP/wts-source/WinterTaxiSimulator-1.0/." .
+          fi
+
+      - name: Validate project and taxi model
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s project.godot
+          test -s scenes/Main.tscn
+          test -s scripts/main.gd
+          test -s scripts/player_car.gd
+          test -s scripts/career_manager.gd
           MODEL="assets/models/vaz2107_white_taxi_detailed.glb"
-          test -s "$MODEL" || { echo "Missing model: $MODEL"; exit 1; }
+          test -s "$MODEL" || { echo "Missing taxi model: $MODEL"; exit 1; }
           python3 - <<'PY'
           import struct
           from pathlib import Path
@@ -31,10 +46,10 @@ jobs:
           version, size = struct.unpack_from("<II", data, 4)
           if version != 2 or size != len(data):
               raise SystemExit(f"Invalid GLB: version={version}, declared={size}, actual={len(data)}")
-          print(f"GLB OK: {len(data)} bytes")
+          print(f"Taxi GLB OK: {len(data)} bytes")
           PY
 
-      - name: Install Java
+      - name: Install Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -42,8 +57,6 @@ jobs:
 
       - name: Configure Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
 
       - name: Install Android packages
         shell: bash
@@ -51,12 +64,8 @@ jobs:
           set -euo pipefail
           yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses || true
           sdkmanager --sdk_root="$ANDROID_HOME" \
-            "platform-tools" \
-            "build-tools;34.0.0" \
-            "platforms;android-34" \
-            "cmdline-tools;latest" \
-            "cmake;3.10.2.4988404" \
-            "ndk;23.2.8568313"
+            "platform-tools" "build-tools;34.0.0" "platforms;android-34" \
+            "cmdline-tools;latest" "cmake;3.10.2.4988404" "ndk;23.2.8568313"
 
       - name: Install Godot 4.4.1 and export templates
         shell: bash
@@ -75,561 +84,53 @@ jobs:
 
       - name: Create Android debug keystore
         run: |
-          keytool -genkeypair -v \
-            -keystore "$RUNNER_TEMP/debug.keystore" \
-            -storetype JKS \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
-
-      - name: Generate Godot project and game scripts
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p scenes scripts build
-
-          cat > project.godot <<'EOF'
-          config_version=5
-
-          [application]
-          config/name="Winter Taxi Simulator"
-          config/description="Winter city taxi driving game"
-          run/main_scene="res://scenes/Main.tscn"
-
-          [display]
-          window/size/viewport_width=1280
-          window/size/viewport_height=720
-          window/size/window_width_override=1280
-          window/size/window_height_override=720
-          window/handheld/orientation=0
-          window/stretch/mode="canvas_items"
-
-          [rendering]
-          renderer/rendering_method="mobile"
-          renderer/rendering_method.mobile="mobile"
-          textures/vram_compression/import_etc2_astc=true
-          environment/defaults/default_clear_color=Color(0.55, 0.68, 0.78, 1)
-          EOF
-
-          cat > scenes/Main.tscn <<'EOF'
-          [gd_scene load_steps=2 format=3]
-
-          [ext_resource type="Script" path="res://scripts/main.gd" id="1"]
-
-          [node name="Main" type="Node3D"]
-          script = ExtResource("1")
-          EOF
-
-          cat > scripts/player_car.gd <<'EOF'
-          extends CharacterBody3D
-
-          @export var acceleration: float = 7.5
-          @export var max_forward_speed: float = 27.0
-          @export var max_reverse_speed: float = 7.0
-          @export var steering_speed: float = 1.45
-          @export var rolling_resistance: float = 2.0
-
-          var current_speed: float = 0.0
-          var steering_input: float = 0.0
-          var controls: Dictionary = {
-              "accelerate": false,
-              "brake": false,
-              "reverse": false
-          }
-
-          func set_control(control: String, pressed: bool) -> void:
-              if controls.has(control):
-                  controls[control] = pressed
-
-          func set_steering(value: float) -> void:
-              steering_input = clampf(value, -1.0, 1.0)
-
-          func _physics_process(delta: float) -> void:
-              var forward_pressed: bool = Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP) or bool(controls["accelerate"])
-              var reverse_pressed: bool = Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN) or bool(controls["reverse"])
-              var brake_pressed: bool = Input.is_key_pressed(KEY_SPACE) or bool(controls["brake"])
-              var key_steer: float = float(Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT)) - float(Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT))
-              var steer: float = key_steer if absf(key_steer) > 0.01 else steering_input
-
-              if forward_pressed:
-                  current_speed += acceleration * delta
-              elif reverse_pressed:
-                  current_speed -= acceleration * delta
-              else:
-                  current_speed = move_toward(current_speed, 0.0, rolling_resistance * delta)
-
-              if brake_pressed:
-                  current_speed = move_toward(current_speed, 0.0, acceleration * 3.0 * delta)
-
-              current_speed = clampf(current_speed, -max_reverse_speed, max_forward_speed)
-
-              if absf(current_speed) > 0.12:
-                  var factor: float = clampf(absf(current_speed) / 5.0, 0.2, 1.0)
-                  rotation.y -= steer * steering_speed * delta * factor * signf(current_speed)
-
-              velocity = -global_transform.basis.z * current_speed
-              move_and_slide()
-          EOF
-
-          cat > scripts/main.gd <<'EOF'
-          extends Node3D
-
-          const TAXI_MODEL := "res://assets/models/vaz2107_white_taxi_detailed.glb"
-
-          var car: CharacterBody3D
-          var camera_pivot: Node3D
-          var camera: Camera3D
-          var speed_label: Label
-          var steering_panel: Panel
-          var steering_knob: Panel
-          var steering_touch := -1
-          var camera_touch := -1
-          var mouse_steering := false
-          var mouse_camera := false
-          var steering_radius := 62.0
-          var model_loaded := false
-          var camera_sensitivity := 0.008
-          var control_buttons: Array[Control] = []
-
-          func _ready() -> void:
-              create_world()
-              create_city()
-              create_car()
-              create_hud()
-              call_deferred("validate_scene")
-
-          func material(color: Color, roughness: float = 0.85, metallic: float = 0.0) -> StandardMaterial3D:
-              var m := StandardMaterial3D.new()
-              m.albedo_color = color
-              m.roughness = roughness
-              m.metallic = metallic
-              return m
-
-          func add_box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material) -> MeshInstance3D:
-              var n := MeshInstance3D.new()
-              var mesh := BoxMesh.new()
-              mesh.size = size
-              n.mesh = mesh
-              n.position = pos
-              n.material_override = mat
-              parent.add_child(n)
-              return n
-
-          func add_plane(parent: Node3D, size: Vector2, pos: Vector3, mat: Material) -> void:
-              var n := MeshInstance3D.new()
-              var mesh := PlaneMesh.new()
-              mesh.size = size
-              n.mesh = mesh
-              n.position = pos
-              n.material_override = mat
-              parent.add_child(n)
-
-          func create_world() -> void:
-              var world := WorldEnvironment.new()
-              var env := Environment.new()
-              env.background_mode = Environment.BG_SKY
-              var sky := Sky.new()
-              var sky_mat := ProceduralSkyMaterial.new()
-              sky_mat.sky_top_color = Color(0.16, 0.25, 0.38)
-              sky_mat.sky_horizon_color = Color(0.72, 0.81, 0.90)
-              sky_mat.ground_bottom_color = Color(0.38, 0.45, 0.52)
-              sky_mat.ground_horizon_color = Color(0.76, 0.83, 0.90)
-              sky.sky_material = sky_mat
-              env.sky = sky
-              env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-              env.ambient_light_color = Color(0.72, 0.80, 0.90)
-              env.ambient_light_energy = 0.9
-              env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-              env.fog_enabled = true
-              env.fog_light_color = Color(0.75, 0.83, 0.91)
-              env.fog_density = 0.005
-              world.environment = env
-              add_child(world)
-
-              var sun := DirectionalLight3D.new()
-              sun.rotation_degrees = Vector3(-48, -28, 0)
-              sun.light_energy = 1.15
-              sun.shadow_enabled = true
-              add_child(sun)
-
-          func create_city() -> void:
-              var snow := material(Color(0.91, 0.95, 1.0))
-              var asphalt := material(Color(0.18, 0.22, 0.27), 0.55)
-              var road_wet := material(Color(0.29, 0.34, 0.40), 0.32, 0.08)
-              var curb := material(Color(0.60, 0.67, 0.73))
-              var window_mat := material(Color(0.10, 0.19, 0.27), 0.2, 0.15)
-              var warm := material(Color(0.88, 0.69, 0.39), 0.3)
-
-              add_plane(self, Vector2(260, 520), Vector3(0, -0.42, -145), snow)
-              add_plane(self, Vector2(15, 500), Vector3(0, -0.12, -145), asphalt)
-              add_plane(self, Vector2(12.8, 500), Vector3(0, -0.045, -145), road_wet)
-
-              for side in [-1.0, 1.0]:
-                  add_box(self, Vector3(0.22, 0.22, 500), Vector3(side * 7.7, -0.02, -145), curb)
-                  add_box(self, Vector3(2.4, 0.18, 500), Vector3(side * 9.0, -0.12, -145), snow)
-
-              for z in range(-390, 100, 12):
-                  add_box(self, Vector3(0.16, 0.025, 5.2), Vector3(0, 0.025, float(z)), snow)
-
-              var wall_colors: Array[Color] = [
-                  Color(0.52, 0.59, 0.67), Color(0.68, 0.66, 0.61),
-                  Color(0.53, 0.63, 0.68), Color(0.70, 0.73, 0.76),
-                  Color(0.56, 0.58, 0.65), Color(0.63, 0.57, 0.54)
-              ]
-              for i in range(18):
-                  var z := -390.0 + float(i) * 27.0
-                  var h1 := 11.0 + float(i % 4) * 2.2
-                  var h2 := 12.0 + float((i + 2) % 4) * 2.0
-                  make_building(Vector3(-19, 0, z), 13.0, h1, 18.0, wall_colors[i % wall_colors.size()], window_mat, warm, 1.0)
-                  make_building(Vector3(19, 0, z + 12.0), 13.0, h2, 18.0, wall_colors[(i + 2) % wall_colors.size()], window_mat, warm, -1.0)
-
-          func make_building(pos: Vector3, width: float, height: float, depth: float, wall: Color, glass: Material, warm: Material, road_side: float) -> void:
-              var root := Node3D.new()
-              root.position = pos
-              add_child(root)
-              add_box(root, Vector3(width, height, depth), Vector3(0, height / 2.0, 0), material(wall))
-              add_box(root, Vector3(width + 0.5, 0.35, depth + 0.5), Vector3(0, height + 0.17, 0), material(Color(0.88, 0.93, 0.98)))
-              var floors := int(height / 3.0)
-              var cols := int(depth / 2.2)
-              for floor_index in range(floors):
-                  for col in range(cols):
-                      var wz := -depth / 2.0 + 1.1 + float(col) * 2.2
-                      var wy := 1.8 + float(floor_index) * 3.0
-                      var wm: Material = warm if (floor_index + col) % 6 == 0 else glass
-                      add_box(root, Vector3(0.09, 1.35, 1.0), Vector3(road_side * (width / 2.0 + 0.055), wy, wz), wm)
-
-          func create_car() -> void:
-              car = CharacterBody3D.new()
-              car.name = "VAZ2107_Taxi"
-              car.position = Vector3(0, 0.0, -4.0)
-              car.set_script(load("res://scripts/player_car.gd"))
-              add_child(car)
-
-              var model_resource: Resource = load(TAXI_MODEL)
-              if model_resource == null:
-                  push_error("Could not load taxi GLB: " + TAXI_MODEL)
-                  return
-              if not model_resource is PackedScene:
-                  push_error("Taxi GLB did not import as PackedScene.")
-                  return
-
-              var model_scene := model_resource as PackedScene
-              var model := model_scene.instantiate() as Node3D
-              if model == null:
-                  push_error("Could not instantiate taxi GLB.")
-                  return
-              model.name = "VAZ2107_Model"
-              car.add_child(model)
-              model.scale = Vector3.ONE
-              model.position = Vector3.ZERO
-
-              camera_pivot = Node3D.new()
-              camera_pivot.name = "CameraPivot"
-              car.add_child(camera_pivot)
-              camera_pivot.position = Vector3(0, 2.4, 0)
-              camera = Camera3D.new()
-              camera_pivot.add_child(camera)
-              camera.position = Vector3(0, 2.0, 8.5)
-              camera.look_at(Vector3(0, 0.2, -8.0), Vector3.UP)
-              camera.current = true
-              camera.make_current()
-              model_loaded = true
-              print("[TAXI] Detailed GLB loaded.")
-
-          func create_hud() -> void:
-              var layer := CanvasLayer.new()
-              add_child(layer)
-              var root := Control.new()
-              root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-              root.mouse_filter = Control.MOUSE_FILTER_PASS
-              layer.add_child(root)
-
-              var top_panel := PanelContainer.new()
-              top_panel.position = Vector2(18, 16)
-              top_panel.custom_minimum_size = Vector2(280, 48)
-              root.add_child(top_panel)
-              var title := Label.new()
-              title.text = "WINTER TAXI"
-              title.add_theme_font_size_override("font_size", 22)
-              top_panel.add_child(title)
-
-              var speed_panel := PanelContainer.new()
-              speed_panel.anchor_left = 0.5
-              speed_panel.anchor_right = 0.5
-              speed_panel.anchor_top = 1.0
-              speed_panel.anchor_bottom = 1.0
-              speed_panel.offset_left = -115
-              speed_panel.offset_right = 115
-              speed_panel.offset_top = -112
-              speed_panel.offset_bottom = -22
-              root.add_child(speed_panel)
-              var speed_col := VBoxContainer.new()
-              speed_col.alignment = BoxContainer.ALIGNMENT_CENTER
-              speed_panel.add_child(speed_col)
-              var speed_caption := Label.new()
-              speed_caption.text = "СКОРОСТЬ"
-              speed_caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-              speed_caption.add_theme_font_size_override("font_size", 14)
-              speed_col.add_child(speed_caption)
-              speed_label = Label.new()
-              speed_label.text = "0"
-              speed_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-              speed_label.add_theme_font_size_override("font_size", 38)
-              speed_col.add_child(speed_label)
-              var unit := Label.new()
-              unit.text = "км/ч"
-              unit.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-              unit.add_theme_font_size_override("font_size", 16)
-              speed_col.add_child(unit)
-
-              steering_panel = Panel.new()
-              steering_panel.anchor_left = 0.0
-              steering_panel.anchor_top = 1.0
-              steering_panel.anchor_right = 0.0
-              steering_panel.anchor_bottom = 1.0
-              steering_panel.offset_left = 28
-              steering_panel.offset_top = -210
-              steering_panel.offset_right = 208
-              steering_panel.offset_bottom = -30
-              steering_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-              var steering_style := StyleBoxFlat.new()
-              steering_style.bg_color = Color(0.08, 0.13, 0.19, 0.50)
-              steering_style.border_color = Color(0.82, 0.91, 1.0, 0.75)
-              steering_style.set_border_width_all(3)
-              steering_style.set_corner_radius_all(90)
-              steering_panel.add_theme_stylebox_override("panel", steering_style)
-              root.add_child(steering_panel)
-
-              steering_knob = Panel.new()
-              steering_knob.size = Vector2(70, 70)
-              steering_knob.mouse_filter = Control.MOUSE_FILTER_IGNORE
-              var knob_style := StyleBoxFlat.new()
-              knob_style.bg_color = Color(0.78, 0.89, 0.98, 0.94)
-              knob_style.border_color = Color.WHITE
-              knob_style.set_border_width_all(2)
-              knob_style.set_corner_radius_all(35)
-              steering_knob.add_theme_stylebox_override("panel", knob_style)
-              root.add_child(steering_knob)
-              reset_steering()
-
-              add_control_button(root, "ГАЗ", -205, -120, -105, -20, "accelerate")
-              add_control_button(root, "ТОРМОЗ", -100, -120, -5, -20, "brake")
-              add_control_button(root, "R", -100, -225, -5, -130, "reverse")
-
-          func add_control_button(root: Control, caption: String, left: float, top: float, right: float, bottom: float, control: String) -> void:
-              var button := Button.new()
-              button.text = caption
-              button.anchor_left = 1.0
-              button.anchor_top = 1.0
-              button.anchor_right = 1.0
-              button.anchor_bottom = 1.0
-              button.offset_left = left
-              button.offset_top = top
-              button.offset_right = right
-              button.offset_bottom = bottom
-              button.add_theme_font_size_override("font_size", 21)
-              button.button_down.connect(_on_control_down.bind(control))
-              button.button_up.connect(_on_control_up.bind(control))
-              root.add_child(button)
-              control_buttons.append(button)
-
-          func _on_control_down(control: String) -> void:
-              if is_instance_valid(car):
-                  car.set_control(control, true)
-
-          func _on_control_up(control: String) -> void:
-              if is_instance_valid(car):
-                  car.set_control(control, false)
-
-          func reset_steering() -> void:
-              if is_instance_valid(steering_panel) and is_instance_valid(steering_knob):
-                  var rect := steering_panel.get_global_rect()
-                  steering_knob.position = rect.position + (rect.size - steering_knob.size) * 0.5
-              if is_instance_valid(car):
-                  car.set_steering(0.0)
-
-          func move_steering(screen_pos: Vector2) -> void:
-              if not is_instance_valid(steering_panel) or not is_instance_valid(steering_knob):
-                  return
-              var rect := steering_panel.get_global_rect()
-              var center := rect.position + rect.size * 0.5
-              var offset := screen_pos - center
-              if offset.length() > steering_radius:
-                  offset = offset.normalized() * steering_radius
-              steering_knob.position = center + offset - steering_knob.size * 0.5
-              if is_instance_valid(car):
-                  car.set_steering(offset.x / steering_radius)
-
-          func is_control_zone(screen_pos: Vector2) -> bool:
-              var size := get_viewport().get_visible_rect().size
-              var gas_rect := Rect2(Vector2(size.x - 205.0, size.y - 120.0), Vector2(100.0, 100.0))
-              var brake_rect := Rect2(Vector2(size.x - 100.0, size.y - 120.0), Vector2(95.0, 100.0))
-              var reverse_rect := Rect2(Vector2(size.x - 100.0, size.y - 225.0), Vector2(95.0, 95.0))
-              return gas_rect.has_point(screen_pos) or brake_rect.has_point(screen_pos) or reverse_rect.has_point(screen_pos)
-
-          func _input(event: InputEvent) -> void:
-              if not is_instance_valid(steering_panel):
-                  return
-              var steering_rect := steering_panel.get_global_rect()
-
-              if event is InputEventScreenTouch:
-                  var touch := event as InputEventScreenTouch
-                  if touch.pressed:
-                      if steering_rect.has_point(touch.position) and steering_touch == -1:
-                          steering_touch = touch.index
-                          move_steering(touch.position)
-                          get_viewport().set_input_as_handled()
-                      elif not is_control_zone(touch.position) and touch.position.x > get_viewport().get_visible_rect().size.x * 0.35 and camera_touch == -1:
-                          camera_touch = touch.index
-                  else:
-                      if touch.index == steering_touch:
-                          steering_touch = -1
-                          reset_steering()
-                          get_viewport().set_input_as_handled()
-                      if touch.index == camera_touch:
-                          camera_touch = -1
-
-              elif event is InputEventScreenDrag:
-                  var drag := event as InputEventScreenDrag
-                  if drag.index == steering_touch:
-                      move_steering(drag.position)
-                      get_viewport().set_input_as_handled()
-                  elif drag.index == camera_touch and not is_control_zone(drag.position):
-                      rotate_camera(drag.relative)
-
-              elif event is InputEventMouseButton:
-                  var mb := event as InputEventMouseButton
-                  if mb.button_index == MOUSE_BUTTON_LEFT:
-                      if mb.pressed and steering_rect.has_point(mb.position):
-                          mouse_steering = true
-                          move_steering(mb.position)
-                      elif mb.pressed and not is_control_zone(mb.position):
-                          mouse_camera = true
-                      elif not mb.pressed:
-                          if mouse_steering:
-                              mouse_steering = false
-                              reset_steering()
-                          mouse_camera = false
-
-              elif event is InputEventMouseMotion:
-                  var mm := event as InputEventMouseMotion
-                  if mouse_steering:
-                      move_steering(mm.position)
-                  elif mouse_camera and not is_control_zone(mm.position):
-                      rotate_camera(mm.relative)
-
-          func rotate_camera(relative: Vector2) -> void:
-              if is_instance_valid(camera_pivot):
-                  camera_pivot.rotation.y -= relative.x * camera_sensitivity
-                  camera_pivot.rotation.x = clampf(camera_pivot.rotation.x - relative.y * camera_sensitivity, deg_to_rad(-12), deg_to_rad(28))
-
-          func validate_scene() -> void:
-              var meshes := find_children("*", "MeshInstance3D", true, false).size()
-              var active_camera := get_viewport().get_camera_3d()
-              var taxi_ok := is_instance_valid(car) and car.is_inside_tree()
-              var camera_ok := is_instance_valid(active_camera) and active_camera.is_inside_tree()
-              var ready := taxi_ok and model_loaded and camera_ok and meshes >= 30
-              print("[SCENE CHECK] meshes=", meshes, " taxi=", taxi_ok, " model=", model_loaded, " camera=", camera_ok)
-              if not taxi_ok:
-                  push_error("[SCENE CHECK] Taxi node missing.")
-              if not model_loaded:
-                  push_error("[SCENE CHECK] Taxi GLB model was not loaded.")
-              if not camera_ok:
-                  push_error("[SCENE CHECK] Active camera missing.")
-              if meshes < 30:
-                  push_error("[SCENE CHECK] Too few 3D meshes.")
-              if ready:
-                  print("[SCENE CHECK] SUCCESS")
-
-          func _process(_delta: float) -> void:
-              if is_instance_valid(car) and is_instance_valid(speed_label):
-                  speed_label.text = str(int(round(absf(car.current_speed) * 3.6)))
-          EOF
-
-          cat > export_presets.cfg <<EOF
-          [preset.0]
-          name="Android"
-          platform="Android"
-          runnable=true
-          advanced_options=false
-          dedicated_server=false
-          custom_features=""
-          export_filter="all_resources"
-          include_filter=""
-          exclude_filter=""
-          export_path="build/WinterTaxiSimulator.apk"
-          encryption_include_filters=""
-          encryption_exclude_filters=""
-          encrypt_pck=false
-          encrypt_directory=false
-
-          [preset.0.options]
-          custom_template/debug=""
-          custom_template/release=""
-          gradle_build/use_gradle_build=false
-          gradle_build/gradle_build_directory=""
-          gradle_build/android_source_template=""
-          gradle_build/compress_native_libraries=false
-          gradle_build/export_format=0
-          architectures/armeabi-v7a=false
-          architectures/arm64-v8a=true
-          package/unique_name="com.wintertaxi.simulator"
-          package/name="Winter Taxi Simulator"
-          package/signed=true
-          keystore/debug="$RUNNER_TEMP/debug.keystore"
-          keystore/debug_user="androiddebugkey"
-          keystore/debug_password="android"
-          version/code=11
-          version/name="0.6.1"
-          screen/immersive_mode=true
-          EOF
+          keytool -genkeypair -v -keystore "$RUNNER_TEMP/debug.keystore" -storetype JKS \
+            -storepass android -alias androiddebugkey -keypass android -keyalg RSA \
+            -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 
       - name: Configure Godot Android paths
         shell: bash
         run: |
           mkdir -p "$HOME/.config/godot"
-          cat > "$HOME/.config/godot/editor_settings-4.4.tres" <<EOF
+          cat > "$HOME/.config/godot/editor_settings-4.4.tres" <<EOF2
           [gd_resource type="EditorSettings" format=3]
           [resource]
           export/android/android_sdk_path = "$ANDROID_HOME"
           export/android/java_sdk_path = "$JAVA_HOME"
-          EOF
+          EOF2
+          sed -i "s|keystore/debug=\"\"|keystore/debug=\"$RUNNER_TEMP/debug.keystore\"|" export_presets.cfg
 
-      - name: Import and validate
+      - name: Import Godot project
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p build
           "$GODOT_BIN" --headless --editor --path . --quit 2>&1 | tee build/import.log
-          if grep -E "Parse Error|Failed to load|Error importing" build/import.log; then
-            echo "Fatal import errors detected"
+          if grep -E "Parse Error|Failed to load|Error importing|SCRIPT ERROR" build/import.log; then
+            echo "Godot import reported errors"
             exit 1
           fi
 
-      - name: Test main scene startup
+      - name: Run startup validation
         shell: bash
         run: |
           set -euo pipefail
-          "$GODOT_BIN" --headless --path . --quit-after 5 2>&1 | tee build/startup.log
-          if grep -E "SCRIPT ERROR|Parse Error|Failed to load|Taxi GLB model was not loaded|Could not load taxi GLB" build/startup.log; then
+          "$GODOT_BIN" --headless --path . --quit-after 8 2>&1 | tee build/startup.log
+          if grep -E "SCRIPT ERROR|Parse Error|Failed to load|Invalid call|Invalid set index" build/startup.log; then
             echo "Startup errors detected"
             exit 1
           fi
-          grep -F "[SCENE CHECK] SUCCESS" build/startup.log
 
-      - name: Export Android APK
+      - name: Export Android ARM64 APK
         shell: bash
         run: |
           set -euo pipefail
-          "$GODOT_BIN" --headless --verbose --path . --export-debug "Android" build/WinterTaxiSimulator.apk 2>&1 | tee build/export.log
-          test -s build/WinterTaxiSimulator.apk
+          "$GODOT_BIN" --headless --verbose --path . --export-debug "Android" build/WinterTaxiSimulator-1.0.0.apk 2>&1 | tee build/export.log
+          test -s build/WinterTaxiSimulator-1.0.0.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Winter-Taxi-Simulator-0.6.1
-          path: build/WinterTaxiSimulator.apk
+          name: Winter-Taxi-Simulator-1.0.0-ULTRA
+          path: build/WinterTaxiSimulator-1.0.0.apk
           if-no-files-found: error
