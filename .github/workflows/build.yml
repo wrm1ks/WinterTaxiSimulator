@@ -55,7 +55,9 @@ jobs:
           set -euo pipefail
 
           GODOT_VERSION="4.4.1"
-          mkdir -p "$HOME/godot"
+          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+
+          mkdir -p "$HOME/godot" "$TEMPLATE_DIR"
 
           wget -q \
             "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip" \
@@ -69,12 +71,23 @@ jobs:
             "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz" \
             -O "$HOME/godot/templates.tpz"
 
-          mkdir -p "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
-
+          mkdir -p "$HOME/godot/templates"
           unzip -q "$HOME/godot/templates.tpz" -d "$HOME/godot/templates"
 
-          cp -r "$HOME/godot/templates/templates/"* \
-            "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/"
+          if [ ! -d "$HOME/godot/templates/templates" ]; then
+            echo "ERROR: Godot template archive has unexpected structure"
+            find "$HOME/godot/templates" -maxdepth 3 -type f
+            exit 1
+          fi
+
+          cp -a "$HOME/godot/templates/templates/." "$TEMPLATE_DIR/"
+
+          echo "Checking Godot Android templates:"
+          ls -lah "$TEMPLATE_DIR"
+
+          test -s "$TEMPLATE_DIR/android_debug.apk"
+          test -s "$TEMPLATE_DIR/android_release.apk"
+          test -s "$TEMPLATE_DIR/android_source.zip"
 
           echo "GODOT_BIN=$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" >> "$GITHUB_ENV"
 
@@ -93,6 +106,10 @@ jobs:
             -keysize 2048 \
             -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
+
+          keytool -list \
+            -keystore "$RUNNER_TEMP/debug.keystore" \
+            -storepass android
 
       - name: Generate Godot project
         shell: bash
@@ -265,7 +282,7 @@ jobs:
               move_and_slide()
           EOF
 
-          cat > export_presets.cfg <<'EOF'
+          cat > export_presets.cfg <<EOF
           [preset.0]
 
           name="Android"
@@ -297,7 +314,9 @@ jobs:
           package/unique_name="com.wintertaxi.simulator"
           package/name="Winter Taxi Simulator"
           package/signed=true
-          keystore/debug=""
+          keystore/debug="$RUNNER_TEMP/debug.keystore"
+          keystore/debug_user="androiddebugkey"
+          keystore/debug_password="android"
           version/code=1
           version/name="0.1.0"
           screen/immersive_mode=true
@@ -306,6 +325,7 @@ jobs:
       - name: Configure Godot Android SDK paths
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p "$HOME/.config/godot"
 
           cat > "$HOME/.config/godot/editor_settings-4.tres" <<EOF
@@ -315,6 +335,43 @@ jobs:
           export/android/android_sdk_path = "/usr/local/lib/android/sdk"
           export/android/java_sdk_path = "$JAVA_HOME"
           EOF
+
+      - name: Diagnose Android export configuration
+        shell: bash
+        env:
+          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: ${{ runner.temp }}/debug.keystore
+          GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+        run: |
+          set -euo pipefail
+
+          echo "=== Godot version ==="
+          "$GODOT_BIN" --version
+
+          echo "=== Java version ==="
+          java -version
+
+          echo "=== Android SDK ==="
+          echo "$ANDROID_HOME"
+          test -d "$ANDROID_HOME/platforms/android-35"
+          test -d "$ANDROID_HOME/build-tools/35.0.0"
+          test -d "$ANDROID_HOME/ndk/23.2.8568313"
+
+          echo "=== Debug keystore ==="
+          test -s "$GODOT_ANDROID_KEYSTORE_DEBUG_PATH"
+          keytool -list \
+            -keystore "$GODOT_ANDROID_KEYSTORE_DEBUG_PATH" \
+            -storepass "$GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD"
+
+          echo "=== Godot templates ==="
+          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/4.4.1.stable"
+          ls -lah "$TEMPLATE_DIR"
+          test -s "$TEMPLATE_DIR/android_debug.apk"
+          test -s "$TEMPLATE_DIR/android_release.apk"
+          test -s "$TEMPLATE_DIR/android_source.zip"
+
+          echo "=== Export preset ==="
+          cat export_presets.cfg
 
       - name: Import and validate project
         shell: bash
@@ -335,9 +392,11 @@ jobs:
 
           "$GODOT_BIN" \
             --headless \
+            --verbose \
             --path . \
             --export-debug "Android" \
-            build/WinterTaxiSimulator.apk
+            build/WinterTaxiSimulator.apk \
+            2>&1 | tee build/export.log
 
           test -s build/WinterTaxiSimulator.apk
 
