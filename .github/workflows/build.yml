@@ -1,3 +1,4 @@
+
 name: Build Winter Taxi Simulator APK
 
 on:
@@ -15,6 +16,41 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Check taxi GLB model
+        shell: bash
+        run: |
+          set -euo pipefail
+          MODEL="assets/models/vaz2107_white_taxi_detailed.glb"
+
+          if [ ! -f "$MODEL" ]; then
+            echo "ERROR: Taxi GLB model not found: $MODEL"
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          import struct
+          from pathlib import Path
+
+          p = Path("assets/models/vaz2107_white_taxi_detailed.glb")
+          data = p.read_bytes()
+
+          if len(data) < 20:
+              raise SystemExit("ERROR: GLB file is too small")
+          if data[:4] != b"glTF":
+              raise SystemExit("ERROR: File is not a valid GLB (missing glTF header)")
+
+          version, declared_size = struct.unpack_from("<II", data, 4)
+
+          if version != 2:
+              raise SystemExit(f"ERROR: Unsupported GLB version: {version}")
+          if declared_size != len(data):
+              raise SystemExit(
+                  f"ERROR: GLB size mismatch: header={declared_size}, actual={len(data)}"
+              )
+
+          print(f"GLB header OK: {len(data)} bytes, version {version}")
+          PY
 
       - name: Install Java
         uses: actions/setup-java@v4
@@ -46,13 +82,16 @@ jobs:
           set -euo pipefail
           V=4.4.1
           mkdir -p "$HOME/godot" "$HOME/.local/share/godot/export_templates/$V.stable"
+
           wget -q "https://github.com/godotengine/godot/releases/download/$V-stable/Godot_v${V}-stable_linux.x86_64.zip" -O "$HOME/godot/godot.zip"
           unzip -q "$HOME/godot/godot.zip" -d "$HOME/godot"
           chmod +x "$HOME/godot/Godot_v${V}-stable_linux.x86_64"
+
           wget -q "https://github.com/godotengine/godot/releases/download/$V-stable/Godot_v${V}-stable_export_templates.tpz" -O "$HOME/godot/templates.tpz"
           mkdir -p "$HOME/godot/templates"
           unzip -q "$HOME/godot/templates.tpz" -d "$HOME/godot/templates"
           cp -a "$HOME/godot/templates/templates/." "$HOME/.local/share/godot/export_templates/$V.stable/"
+
           echo "GODOT_BIN=$HOME/godot/Godot_v${V}-stable_linux.x86_64" >> "$GITHUB_ENV"
 
       - name: Create Android debug keystore
@@ -68,11 +107,11 @@ jobs:
             -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
 
-      - name: Generate Winter Taxi 0.4.2 project
+      - name: Generate Winter Taxi 0.5.0 project
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p scenes scripts build assets
+          mkdir -p scenes scripts build
 
           cat > project.godot <<'EOF'
           config_version=5
@@ -81,7 +120,6 @@ jobs:
           config/name="Winter Taxi Simulator"
           config/description="Winter city taxi driving game"
           run/main_scene="res://scenes/Main.tscn"
-          config/icon="res://icon.svg"
 
           [display]
           window/size/viewport_width=1280
@@ -98,18 +136,6 @@ jobs:
           environment/defaults/default_clear_color=Color(0.55, 0.68, 0.78, 1)
           EOF
 
-          cat > icon.svg <<'EOF'
-          <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-            <rect width="128" height="128" rx="24" fill="#26394c"/>
-            <path d="M20 74h88l-8-25c-2-7-8-12-16-12H44c-8 0-14 5-16 12z" fill="#d83228"/>
-            <path d="M43 43h42l9 23H34z" fill="#b9d8e8"/>
-            <path d="M18 76h92v17H18z" fill="#b82320"/>
-            <circle cx="39" cy="94" r="11" fill="#171c22"/>
-            <circle cx="89" cy="94" r="11" fill="#171c22"/>
-            <rect x="51" y="27" width="26" height="9" rx="3" fill="#f3c83c"/>
-          </svg>
-          EOF
-
           cat > scenes/Main.tscn <<'EOF'
           [gd_scene load_steps=2 format=3]
 
@@ -122,55 +148,56 @@ jobs:
           cat > scripts/main.gd <<'EOF'
           extends Node3D
 
+          const TAXI_MODEL := "res://assets/models/vaz2107_white_taxi_detailed.glb"
+
           var car: CharacterBody3D
           var speed_label: Label
-          var diagnostic_label: Label
-          var stick: Panel
-          var knob: Panel
-          var stick_touch: int = -1
-          var mouse_stick: bool = false
-          var stick_radius: float = 62.0
-          var scene_ready: bool = false
+          var steering_panel: Panel
+          var steering_knob: Panel
+          var steering_touch := -1
+          var mouse_steering := false
+          var steering_radius := 62.0
+          var model_loaded := false
 
           func _ready() -> void:
-              print("[BOOT] Winter Taxi Simulator 0.4.2 starting")
+              print("[BOOT] Winter Taxi Simulator 0.5.0")
               create_world()
               create_city()
               create_car()
               create_hud()
               call_deferred("validate_scene")
 
-          func material(color: Color, rough: float = 0.85, metal: float = 0.0) -> StandardMaterial3D:
+          func mat(color: Color, roughness := 0.85, metallic := 0.0) -> StandardMaterial3D:
               var m := StandardMaterial3D.new()
               m.albedo_color = color
-              m.roughness = rough
-              m.metallic = metal
+              m.roughness = roughness
+              m.metallic = metallic
               return m
 
-          func add_box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material) -> MeshInstance3D:
+          func box(parent: Node3D, size: Vector3, pos: Vector3, material: Material) -> MeshInstance3D:
               var n := MeshInstance3D.new()
               var mesh := BoxMesh.new()
               mesh.size = size
               n.mesh = mesh
               n.position = pos
-              n.material_override = mat
+              n.material_override = material
               parent.add_child(n)
               return n
 
-          func add_plane(parent: Node3D, size: Vector2, pos: Vector3, mat: Material) -> MeshInstance3D:
+          func plane(parent: Node3D, size: Vector2, pos: Vector3, material: Material) -> void:
               var n := MeshInstance3D.new()
               var mesh := PlaneMesh.new()
               mesh.size = size
               n.mesh = mesh
               n.position = pos
-              n.material_override = mat
+              n.material_override = material
               parent.add_child(n)
-              return n
 
           func create_world() -> void:
               var world := WorldEnvironment.new()
               var env := Environment.new()
               env.background_mode = Environment.BG_SKY
+
               var sky := Sky.new()
               var sky_mat := ProceduralSkyMaterial.new()
               sky_mat.sky_top_color = Color(0.17, 0.27, 0.40)
@@ -178,6 +205,7 @@ jobs:
               sky_mat.ground_bottom_color = Color(0.37, 0.43, 0.49)
               sky_mat.ground_horizon_color = Color(0.76, 0.82, 0.88)
               sky.sky_material = sky_mat
+
               env.sky = sky
               env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
               env.ambient_light_color = Color(0.69, 0.77, 0.88)
@@ -187,6 +215,7 @@ jobs:
               env.fog_light_color = Color(0.72, 0.80, 0.88)
               env.fog_density = 0.006
               env.fog_sky_affect = 0.7
+
               world.environment = env
               add_child(world)
 
@@ -198,44 +227,42 @@ jobs:
               add_child(sun)
 
           func create_city() -> void:
-              var snow := material(Color(0.91, 0.95, 1.0), 0.98)
-              var asphalt := material(Color(0.19, 0.23, 0.28), 0.96)
-              var wet_asphalt := material(Color(0.29, 0.34, 0.40), 0.42, 0.12)
-              var curb := material(Color(0.62, 0.68, 0.74), 0.92)
-              var line_mat := material(Color(0.82, 0.86, 0.90), 0.8)
+              var snow := mat(Color(0.91, 0.95, 1.0), 0.98)
+              var asphalt := mat(Color(0.19, 0.23, 0.28), 0.96)
+              var wet := mat(Color(0.29, 0.34, 0.40), 0.42, 0.12)
+              var curb := mat(Color(0.62, 0.68, 0.74))
+              var markings := mat(Color(0.82, 0.86, 0.90))
 
-              add_plane(self, Vector2(260, 520), Vector3(0, -0.42, -145), snow)
-              add_plane(self, Vector2(15, 500), Vector3(0, -0.12, -145), asphalt)
-              add_plane(self, Vector2(12.8, 500), Vector3(0, -0.045, -145), wet_asphalt)
+              plane(self, Vector2(260, 520), Vector3(0, -0.42, -145), snow)
+              plane(self, Vector2(15, 500), Vector3(0, -0.12, -145), asphalt)
+              plane(self, Vector2(12.8, 500), Vector3(0, -0.045, -145), wet)
 
               for side in [-1.0, 1.0]:
-                  add_box(self, Vector3(0.22, 0.22, 500), Vector3(side * 7.7, -0.02, -145), curb)
-                  add_box(self, Vector3(2.4, 0.18, 500), Vector3(side * 9.0, -0.12, -145), material(Color(0.69, 0.75, 0.82)))
-                  add_box(self, Vector3(0.85, 0.42, 500), Vector3(side * 7.05, 0.08, -145), snow)
+                  box(self, Vector3(0.22, 0.22, 500), Vector3(side * 7.7, -0.02, -145), curb)
+                  box(self, Vector3(2.4, 0.18, 500), Vector3(side * 9.0, -0.12, -145), snow)
 
               for z in range(-390, 100, 12):
-                  add_box(self, Vector3(0.16, 0.025, 5.2), Vector3(0, 0.025, float(z)), line_mat)
-
-              for z in [-300, -170, -40]:
-                  add_plane(self, Vector2(42, 13), Vector3(0, -0.10, float(z)), asphalt)
-                  for i in range(7):
-                      add_box(self, Vector3(0.95, 0.035, 5.0), Vector3(-4.5 + float(i) * 1.5, 0.0, float(z)), line_mat)
+                  box(self, Vector3(0.16, 0.025, 5.2), Vector3(0, 0.025, float(z)), markings)
 
               var walls: Array[Color] = [
-                  Color(0.52, 0.59, 0.67), Color(0.68, 0.66, 0.61),
-                  Color(0.53, 0.63, 0.68), Color(0.70, 0.73, 0.76),
-                  Color(0.56, 0.58, 0.65), Color(0.63, 0.57, 0.54)
+                  Color(0.52, 0.59, 0.67),
+                  Color(0.68, 0.66, 0.61),
+                  Color(0.53, 0.63, 0.68),
+                  Color(0.70, 0.73, 0.76),
+                  Color(0.56, 0.58, 0.65),
+                  Color(0.63, 0.57, 0.54)
               ]
-              var glass := material(Color(0.10, 0.19, 0.27), 0.22, 0.18)
-              var warm_glass := material(Color(0.88, 0.72, 0.42), 0.3)
-              var snow_roof := material(Color(0.91, 0.96, 1.0), 0.95)
+
+              var glass := mat(Color(0.10, 0.19, 0.27), 0.22, 0.18)
+              var warm := mat(Color(0.88, 0.72, 0.42), 0.3)
+              var roof := mat(Color(0.91, 0.96, 1.0), 0.95)
 
               for i in range(18):
-                  var z: float = -390.0 + float(i) * 27.0
-                  var h1: float = 11.0 + float(i % 4) * 2.2
-                  var h2: float = 12.0 + float((i + 2) % 4) * 2.0
-                  make_building(Vector3(-19, 0, z), 13.0, h1, 18.0, walls[i % walls.size()], glass, warm_glass, snow_roof, -PI / 2.0)
-                  make_building(Vector3(19, 0, z + 12.0), 13.0, h2, 18.0, walls[(i + 2) % walls.size()], glass, warm_glass, snow_roof, PI / 2.0)
+                  var z := -390.0 + float(i) * 27.0
+                  var h1 := 11.0 + float(i % 4) * 2.2
+                  var h2 := 12.0 + float((i + 2) % 4) * 2.0
+                  make_building(Vector3(-19, 0, z), 13.0, h1, 18.0, walls[i % walls.size()], glass, warm, roof, -PI / 2.0)
+                  make_building(Vector3(19, 0, z + 12.0), 13.0, h2, 18.0, walls[(i + 2) % walls.size()], glass, warm, roof, PI / 2.0)
 
               for z in range(-380, 90, 34):
                   make_lamp(-7.8, float(z))
@@ -243,26 +270,30 @@ jobs:
                   make_tree(-11.0, float(z + 8))
                   make_tree(11.0, float(z + 25))
 
-              for z in [-340.0, -210.0, -80.0, 50.0]:
-                  add_plane(self, Vector2(58, 10), Vector3(0, -0.13, z), asphalt)
-                  add_plane(self, Vector2(58, 7.5), Vector3(0, -0.05, z), wet_asphalt)
+              for z in [-300.0, -170.0, -40.0]:
+                  plane(self, Vector2(42, 13), Vector3(0, -0.10, z), asphalt)
+                  plane(self, Vector2(38, 7.5), Vector3(0, -0.05, z), wet)
 
           func make_building(pos: Vector3, width: float, height: float, depth: float, wall: Color, glass: Material, warm: Material, roof: Material, yaw: float) -> void:
               var root := Node3D.new()
               root.position = pos
               root.rotation.y = yaw
               add_child(root)
-              add_box(root, Vector3(width, height, depth), Vector3(0, height / 2.0, 0), material(wall))
-              add_box(root, Vector3(width + 0.5, 0.35, depth + 0.5), Vector3(0, height + 0.17, 0), roof)
-              var floors: int = int(height / 3.0)
-              var cols: int = int(width / 2.2)
+
+              box(root, Vector3(width, height, depth), Vector3(0, height / 2.0, 0), mat(wall))
+              box(root, Vector3(width + 0.5, 0.35, depth + 0.5), Vector3(0, height + 0.17, 0), roof)
+
+              var floors := int(height / 3.0)
+              var cols := int(width / 2.2)
+
               for floor_index in range(floors):
                   for col in range(cols):
-                      var wx: float = -width / 2.0 + 1.1 + float(col) * 2.2
-                      var wy: float = 1.8 + float(floor_index) * 3.0
-                      var win_mat: Material = warm if (floor_index + col) % 6 == 0 else glass
-                      add_box(root, Vector3(1.0, 1.35, 0.09), Vector3(wx, wy, -depth / 2.0 - 0.06), win_mat)
-              add_box(root, Vector3(2.0, 2.3, 0.16), Vector3(0, 1.15, -depth / 2.0 - 0.12), material(Color(0.17, 0.27, 0.34)))
+                      var wx := -width / 2.0 + 1.1 + float(col) * 2.2
+                      var wy := 1.8 + float(floor_index) * 3.0
+                      var window_material: Material = warm if (floor_index + col) % 6 == 0 else glass
+                      box(root, Vector3(1.0, 1.35, 0.09), Vector3(wx, wy, -depth / 2.0 - 0.06), window_material)
+
+              box(root, Vector3(2.0, 2.3, 0.16), Vector3(0, 1.15, -depth / 2.0 - 0.12), mat(Color(0.17, 0.27, 0.34)))
 
           func make_lamp(x: float, z: float) -> void:
               var pole := MeshInstance3D.new()
@@ -272,8 +303,9 @@ jobs:
               mesh.height = 5.3
               pole.mesh = mesh
               pole.position = Vector3(x, 2.65, z)
-              pole.material_override = material(Color(0.17, 0.21, 0.26), 0.48, 0.35)
+              pole.material_override = mat(Color(0.17, 0.21, 0.26), 0.48, 0.35)
               add_child(pole)
+
               var light := OmniLight3D.new()
               light.position = Vector3(x, 5.0, z)
               light.light_color = Color(1.0, 0.82, 0.58)
@@ -289,58 +321,51 @@ jobs:
               tm.height = 2.0
               trunk.mesh = tm
               trunk.position = Vector3(x, 1.0, z)
-              trunk.material_override = material(Color(0.29, 0.22, 0.17))
+              trunk.material_override = mat(Color(0.29, 0.22, 0.17))
               add_child(trunk)
 
               for tier in range(3):
                   var crown := MeshInstance3D.new()
-                  # CylinderMesh с нулевым верхним радиусом образует конус.
                   var cm := CylinderMesh.new()
                   cm.top_radius = 0.0
                   cm.bottom_radius = 1.35 - float(tier) * 0.28
                   cm.height = 2.2
                   crown.mesh = cm
                   crown.position = Vector3(x, 2.0 + float(tier) * 0.85, z)
-                  crown.material_override = material(Color(0.72, 0.83, 0.91))
+                  crown.material_override = mat(Color(0.72, 0.83, 0.91))
                   add_child(crown)
 
           func create_car() -> void:
               car = CharacterBody3D.new()
-              car.name = "Taxi"
+              car.name = "VAZ2107_Taxi"
               car.position = Vector3(0, 0.55, -4)
               car.set_script(load("res://scripts/player_car.gd"))
               add_child(car)
 
-              var red := material(Color(0.72, 0.045, 0.035), 0.28, 0.3)
-              var dark_red := material(Color(0.43, 0.025, 0.02), 0.34, 0.22)
-              var glass := material(Color(0.055, 0.12, 0.17), 0.16, 0.2)
-              var black := material(Color(0.055, 0.065, 0.075), 0.5, 0.18)
-              var chrome := material(Color(0.68, 0.73, 0.78), 0.2, 0.8)
-              var lights := material(Color(1.0, 0.91, 0.72), 0.18)
+              var model_resource: Resource = load(TAXI_MODEL)
 
-              add_box(car, Vector3(2.0, 0.58, 4.25), Vector3(0, 0.48, 0), red)
-              add_box(car, Vector3(1.88, 0.28, 1.0), Vector3(0, 0.83, -1.55), red)
-              add_box(car, Vector3(1.84, 0.27, 0.85), Vector3(0, 0.82, 1.62), dark_red)
-              add_box(car, Vector3(1.7, 0.72, 2.0), Vector3(0, 1.08, -0.18), glass)
-              add_box(car, Vector3(1.78, 0.12, 1.1), Vector3(0, 1.47, -0.18), red)
-              add_box(car, Vector3(1.95, 0.14, 0.34), Vector3(0, 0.58, -2.2), black)
-              add_box(car, Vector3(1.95, 0.14, 0.34), Vector3(0, 0.58, 2.2), black)
-              add_box(car, Vector3(1.35, 0.12, 0.08), Vector3(0, 0.83, -2.24), chrome)
-              add_box(car, Vector3(0.52, 0.18, 0.09), Vector3(-0.63, 0.78, -2.18), lights)
-              add_box(car, Vector3(0.52, 0.18, 0.09), Vector3(0.63, 0.78, -2.18), lights)
+              if model_resource == null:
+                  push_error("Could not load taxi GLB: " + TAXI_MODEL)
+                  return
 
-              for side in [-1.0, 1.0]:
-                  for wheel_z in [-1.38, 1.38]:
-                      var wheel := MeshInstance3D.new()
-                      var wm := CylinderMesh.new()
-                      wm.top_radius = 0.4
-                      wm.bottom_radius = 0.4
-                      wm.height = 0.24
-                      wheel.mesh = wm
-                      wheel.rotation_degrees.z = 90
-                      wheel.position = Vector3(side * 1.02, 0.38, wheel_z)
-                      wheel.material_override = black
-                      car.add_child(wheel)
+              if not model_resource is PackedScene:
+                  push_error("Taxi GLB did not import as a PackedScene.")
+                  return
+
+              var model_scene := model_resource as PackedScene
+              var model := model_scene.instantiate() as Node3D
+
+              if model == null:
+                  push_error("Could not instantiate the taxi GLB scene.")
+                  return
+
+              model.name = "VAZ2107_Model"
+              car.add_child(model)
+
+              # Adjust model size here if the source GLB uses different units.
+              model.scale = Vector3.ONE
+              model.position = Vector3.ZERO
+              model.rotation_degrees = Vector3.ZERO
 
               var camera := Camera3D.new()
               camera.name = "TaxiCamera"
@@ -350,9 +375,13 @@ jobs:
               camera.current = true
               camera.make_current()
 
+              model_loaded = true
+              print("[TAXI] GLB model loaded successfully.")
+
           func create_hud() -> void:
               var layer := CanvasLayer.new()
               add_child(layer)
+
               var root := Control.new()
               root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
               root.mouse_filter = Control.MOUSE_FILTER_PASS
@@ -362,69 +391,64 @@ jobs:
               panel.position = Vector2(20, 18)
               panel.custom_minimum_size = Vector2(350, 62)
               root.add_child(panel)
+
               speed_label = Label.new()
-              speed_label.text = "WINTER TAXI  |  0 km/h"
+              speed_label.text = "WINTER TAXI | 0 km/h"
               speed_label.add_theme_font_size_override("font_size", 24)
               panel.add_child(speed_label)
 
-              diagnostic_label = Label.new()
-              diagnostic_label.position = Vector2(20, 92)
-              diagnostic_label.add_theme_font_size_override("font_size", 17)
-              diagnostic_label.modulate = Color(1, 1, 1, 0.98)
-              diagnostic_label.text = "DIAGNOSTICS: INITIALIZING..."
-              diagnostic_label.add_theme_color_override("font_color", Color(0.08, 0.12, 0.16))
-              root.add_child(diagnostic_label)
+              steering_panel = Panel.new()
+              steering_panel.anchor_left = 0.0
+              steering_panel.anchor_top = 1.0
+              steering_panel.anchor_right = 0.0
+              steering_panel.anchor_bottom = 1.0
+              steering_panel.offset_left = 28
+              steering_panel.offset_top = -210
+              steering_panel.offset_right = 208
+              steering_panel.offset_bottom = -30
+              steering_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
-              stick = Panel.new()
-              stick.anchor_left = 0.0
-              stick.anchor_top = 1.0
-              stick.anchor_right = 0.0
-              stick.anchor_bottom = 1.0
-              stick.offset_left = 28
-              stick.offset_top = -210
-              stick.offset_right = 208
-              stick.offset_bottom = -30
-              stick.mouse_filter = Control.MOUSE_FILTER_IGNORE
-              var bs := StyleBoxFlat.new()
-              bs.bg_color = Color(0.08, 0.13, 0.19, 0.48)
-              bs.border_color = Color(0.82, 0.91, 1.0, 0.75)
-              bs.set_border_width_all(3)
-              bs.set_corner_radius_all(90)
-              stick.add_theme_stylebox_override("panel", bs)
-              root.add_child(stick)
+              var steering_style := StyleBoxFlat.new()
+              steering_style.bg_color = Color(0.08, 0.13, 0.19, 0.48)
+              steering_style.border_color = Color(0.82, 0.91, 1.0, 0.75)
+              steering_style.set_border_width_all(3)
+              steering_style.set_corner_radius_all(90)
+              steering_panel.add_theme_stylebox_override("panel", steering_style)
+              root.add_child(steering_panel)
 
-              knob = Panel.new()
-              knob.size = Vector2(70, 70)
-              knob.mouse_filter = Control.MOUSE_FILTER_IGNORE
-              var ks := StyleBoxFlat.new()
-              ks.bg_color = Color(0.78, 0.89, 0.98, 0.92)
-              ks.border_color = Color(1, 1, 1, 0.95)
-              ks.set_border_width_all(2)
-              ks.set_corner_radius_all(35)
-              knob.add_theme_stylebox_override("panel", ks)
-              root.add_child(knob)
-              reset_stick()
+              steering_knob = Panel.new()
+              steering_knob.size = Vector2(70, 70)
+              steering_knob.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+              var knob_style := StyleBoxFlat.new()
+              knob_style.bg_color = Color(0.78, 0.89, 0.98, 0.92)
+              knob_style.border_color = Color(1, 1, 1, 0.95)
+              knob_style.set_border_width_all(2)
+              knob_style.set_corner_radius_all(35)
+              steering_knob.add_theme_stylebox_override("panel", knob_style)
+              root.add_child(steering_knob)
+
+              reset_steering()
 
               add_control_button(root, "ГАЗ", -205, -120, -105, -20, "accelerate")
               add_control_button(root, "ТОРМОЗ", -100, -120, -5, -20, "brake")
               add_control_button(root, "R", -100, -225, -5, -130, "reverse")
 
           func add_control_button(root: Control, caption: String, left: float, top: float, right: float, bottom: float, control: String) -> void:
-              var b := Button.new()
-              b.text = caption
-              b.anchor_left = 1.0
-              b.anchor_top = 1.0
-              b.anchor_right = 1.0
-              b.anchor_bottom = 1.0
-              b.offset_left = left
-              b.offset_top = top
-              b.offset_right = right
-              b.offset_bottom = bottom
-              b.add_theme_font_size_override("font_size", 23)
-              b.modulate = Color(1, 1, 1, 0.92)
-              b.button_down.connect(_on_control_down.bind(control))
-              b.button_up.connect(_on_control_up.bind(control))
-              root.add_child(b)
+              var button := Button.new()
+              button.text = caption
+              button.anchor_left = 1.0
+              button.anchor_top = 1.0
+              button.anchor_right = 1.0
+              button.anchor_bottom = 1.0
+              button.offset_left = left
+              button.offset_top = top
+              button.offset_right = right
+              button.offset_bottom = bottom
+              button.add_theme_font_size_override("font_size", 23)
+              button.button_down.connect(_on_control_down.bind(control))
+              button.button_up.connect(_on_control_up.bind(control))
+              root.add_child(button)
 
           func _on_control_down(control: String) -> void:
               if is_instance_valid(car):
@@ -434,96 +458,94 @@ jobs:
               if is_instance_valid(car):
                   car.set_control(control, false)
 
-          func reset_stick() -> void:
-              if is_instance_valid(stick) and is_instance_valid(knob):
-                  var rect := stick.get_global_rect()
-                  knob.position = rect.position + (rect.size - knob.size) * 0.5
+          func reset_steering() -> void:
+              if is_instance_valid(steering_panel) and is_instance_valid(steering_knob):
+                  var rect := steering_panel.get_global_rect()
+                  steering_knob.position = rect.position + (rect.size - steering_knob.size) * 0.5
+
               if is_instance_valid(car):
                   car.set_steering(0.0)
 
-          func move_stick(screen_pos: Vector2) -> void:
-              if not is_instance_valid(stick) or not is_instance_valid(knob):
+          func move_steering(screen_pos: Vector2) -> void:
+              if not is_instance_valid(steering_panel) or not is_instance_valid(steering_knob):
                   return
-              var rect := stick.get_global_rect()
+
+              var rect := steering_panel.get_global_rect()
               var center := rect.position + rect.size * 0.5
               var offset := screen_pos - center
-              if offset.length() > stick_radius:
-                  offset = offset.normalized() * stick_radius
-              knob.position = center + offset - knob.size * 0.5
+
+              if offset.length() > steering_radius:
+                  offset = offset.normalized() * steering_radius
+
+              steering_knob.position = center + offset - steering_knob.size * 0.5
+
               if is_instance_valid(car):
-                  car.set_steering(offset.x / stick_radius)
+                  car.set_steering(offset.x / steering_radius)
 
           func _input(event: InputEvent) -> void:
-              if not is_instance_valid(stick):
+              if not is_instance_valid(steering_panel):
                   return
-              var rect := stick.get_global_rect()
+
+              var rect := steering_panel.get_global_rect()
+
               if event is InputEventScreenTouch:
                   var touch := event as InputEventScreenTouch
-                  if touch.pressed and rect.has_point(touch.position) and stick_touch == -1:
-                      stick_touch = touch.index
-                      move_stick(touch.position)
+
+                  if touch.pressed and rect.has_point(touch.position) and steering_touch == -1:
+                      steering_touch = touch.index
+                      move_steering(touch.position)
                       get_viewport().set_input_as_handled()
-                  elif not touch.pressed and touch.index == stick_touch:
-                      stick_touch = -1
-                      reset_stick()
+
+                  elif not touch.pressed and touch.index == steering_touch:
+                      steering_touch = -1
+                      reset_steering()
                       get_viewport().set_input_as_handled()
+
               elif event is InputEventScreenDrag:
                   var drag := event as InputEventScreenDrag
-                  if drag.index == stick_touch:
-                      move_stick(drag.position)
+                  if drag.index == steering_touch:
+                      move_steering(drag.position)
                       get_viewport().set_input_as_handled()
+
               elif event is InputEventMouseButton:
                   var mouse_button := event as InputEventMouseButton
+
                   if mouse_button.button_index == MOUSE_BUTTON_LEFT and mouse_button.pressed and rect.has_point(mouse_button.position):
-                      mouse_stick = true
-                      move_stick(mouse_button.position)
-                  elif mouse_button.button_index == MOUSE_BUTTON_LEFT and not mouse_button.pressed and mouse_stick:
-                      mouse_stick = false
-                      reset_stick()
-              elif event is InputEventMouseMotion and mouse_stick:
-                  move_stick((event as InputEventMouseMotion).position)
+                      mouse_steering = true
+                      move_steering(mouse_button.position)
+
+                  elif mouse_button.button_index == MOUSE_BUTTON_LEFT and not mouse_button.pressed and mouse_steering:
+                      mouse_steering = false
+                      reset_steering()
+
+              elif event is InputEventMouseMotion and mouse_steering:
+                  move_steering((event as InputEventMouseMotion).position)
 
           func validate_scene() -> void:
-              var mesh_count: int = find_children("*", "MeshInstance3D", true, false).size()
-              var active_camera: Camera3D = get_viewport().get_camera_3d()
+              var mesh_count := find_children("*", "MeshInstance3D", true, false).size()
+              var camera := get_viewport().get_camera_3d()
+              var taxi_ok := is_instance_valid(car) and car.is_inside_tree()
+              var model_ok := model_loaded
+              var camera_ok := is_instance_valid(camera) and camera.is_inside_tree()
+              var ready := taxi_ok and model_ok and camera_ok and mesh_count >= 30
 
-              if active_camera == null:
-                  push_warning("[SCENE CHECK] Main camera missing; creating fallback camera.")
-                  var fallback := Camera3D.new()
-                  fallback.name = "FallbackCamera"
-                  add_child(fallback)
-                  fallback.position = Vector3(0, 8, 13)
-                  fallback.look_at(Vector3(0, 0, -28), Vector3.UP)
-                  fallback.current = true
-                  fallback.make_current()
-                  active_camera = fallback
+              print("[SCENE CHECK] meshes=", mesh_count, " taxi=", taxi_ok, " model=", model_ok, " camera=", camera_ok)
 
-              var taxi_ok: bool = is_instance_valid(car) and car.is_inside_tree()
-              var camera_ok: bool = is_instance_valid(active_camera) and active_camera.is_inside_tree()
-              var world_ok: bool = mesh_count >= 30
-              scene_ready = taxi_ok and camera_ok and world_ok
-
-              var report: String = "SCENE: %s\n3D meshes: %d\nTaxi: %s\nCamera: %s" % [
-                  "OK" if scene_ready else "CHECK FAILED",
-                  mesh_count,
-                  "OK" if taxi_ok else "MISSING",
-                  active_camera.name if camera_ok else "MISSING"
-              ]
-              print("[SCENE CHECK]\n" + report)
               if not taxi_ok:
                   push_error("[SCENE CHECK] Taxi node missing.")
+              if not model_ok:
+                  push_error("[SCENE CHECK] Taxi GLB model was not loaded.")
               if not camera_ok:
                   push_error("[SCENE CHECK] Active camera missing.")
-              if not world_ok:
-                  push_error("[SCENE CHECK] Too few 3D meshes were created.")
+              if mesh_count < 30:
+                  push_error("[SCENE CHECK] Too few 3D meshes.")
 
-              if is_instance_valid(diagnostic_label):
-                  diagnostic_label.text = report
-                  diagnostic_label.modulate = Color(0.12, 0.45, 0.16, 1.0) if scene_ready else Color(0.85, 0.12, 0.08, 1.0)
+              if ready:
+                  print("[SCENE CHECK] SUCCESS")
 
           func _process(_delta: float) -> void:
               if is_instance_valid(car) and is_instance_valid(speed_label):
-                  speed_label.text = "WINTER TAXI  |  %d km/h" % int(absf(car.current_speed) * 3.6)
+                  speed_label.text = "WINTER TAXI | %d km/h" % int(absf(car.current_speed) * 3.6)
           EOF
 
           cat > scripts/player_car.gd <<'EOF'
@@ -537,6 +559,7 @@ jobs:
 
           var current_speed: float = 0.0
           var steering_input: float = 0.0
+
           var controls: Dictionary = {
               "accelerate": false,
               "brake": false,
@@ -554,6 +577,7 @@ jobs:
               var forward_pressed: bool = Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP) or bool(controls["accelerate"])
               var reverse_pressed: bool = Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN) or bool(controls["reverse"])
               var brake_pressed: bool = bool(controls["brake"])
+
               var key_steer: float = float(Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT)) - float(Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT))
               var steer: float = key_steer if absf(key_steer) > 0.01 else steering_input
 
@@ -568,8 +592,9 @@ jobs:
                   current_speed = move_toward(current_speed, 0.0, acceleration * 2.5 * delta)
 
               current_speed = clampf(current_speed, -max_reverse_speed, max_forward_speed)
+
               if absf(current_speed) > 0.15:
-                  var factor: float = clampf(absf(current_speed) / 5.0, 0.2, 1.0)
+                  var factor := clampf(absf(current_speed) / 5.0, 0.2, 1.0)
                   rotation.y += steer * steering_speed * delta * factor * signf(current_speed)
 
               velocity = -global_transform.basis.z * current_speed
@@ -609,8 +634,8 @@ jobs:
           keystore/debug="$RUNNER_TEMP/debug.keystore"
           keystore/debug_user="androiddebugkey"
           keystore/debug_password="android"
-          version/code=8
-          version/name="0.4.2"
+          version/code=9
+          version/name="0.5.0"
           screen/immersive_mode=true
           EOF
 
@@ -625,31 +650,42 @@ jobs:
           EOF
 
       - name: Import and validate
+        shell: bash
         run: |
           set -euo pipefail
-          "$GODOT_BIN" --headless --editor --path . --quit
+          "$GODOT_BIN" --headless --editor --path . --quit 2>&1 | tee build/import.log
+
+          if grep -E "ERROR:|Parse Error|Failed to load" build/import.log; then
+            echo "Import errors detected"
+            exit 1
+          fi
 
       - name: Test main scene startup
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p build
-          "$GODOT_BIN" --headless --path . --quit-after 3 2>&1 | tee build/startup.log
-          if grep -E "SCRIPT ERROR|Parse Error|Failed to load script" build/startup.log; then
-            echo "GDScript errors detected!"
+          "$GODOT_BIN" --headless --path . --quit-after 5 2>&1 | tee build/startup.log
+
+          if grep -E "SCRIPT ERROR|Parse Error|Failed to load|Taxi GLB model was not loaded|Could not load taxi GLB" build/startup.log; then
+            echo "Startup errors detected"
+            exit 1
+          fi
+
+          if ! grep -F "[SCENE CHECK] SUCCESS" build/startup.log; then
+            echo "Scene validation did not pass"
             exit 1
           fi
 
       - name: Export Android APK
+        shell: bash
         run: |
           set -euo pipefail
-          mkdir -p build
           "$GODOT_BIN" --headless --verbose --path . --export-debug "Android" build/WinterTaxiSimulator.apk 2>&1 | tee build/export.log
           test -s build/WinterTaxiSimulator.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Winter-Taxi-Simulator-0.4.2
+          name: Winter-Taxi-Simulator-0.5.0
           path: build/WinterTaxiSimulator.apk
           if-no-files-found: error
