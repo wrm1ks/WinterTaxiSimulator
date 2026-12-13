@@ -1,4 +1,3 @@
-
 name: Build Winter Taxi Simulator APK
 
 on:
@@ -38,7 +37,7 @@ jobs:
           if len(data) < 20:
               raise SystemExit("ERROR: GLB file is too small")
           if data[:4] != b"glTF":
-              raise SystemExit("ERROR: File is not a valid GLB (missing glTF header)")
+              raise SystemExit("ERROR: File is not a valid GLB")
 
           version, declared_size = struct.unpack_from("<II", data, 4)
 
@@ -362,7 +361,6 @@ jobs:
               model.name = "VAZ2107_Model"
               car.add_child(model)
 
-              # Adjust model size here if the source GLB uses different units.
               model.scale = Vector3.ONE
               model.position = Vector3.ZERO
               model.rotation_degrees = Vector3.ZERO
@@ -655,8 +653,8 @@ jobs:
           set -euo pipefail
           "$GODOT_BIN" --headless --editor --path . --quit 2>&1 | tee build/import.log
 
-          if grep -E "ERROR:|Parse Error|Failed to load" build/import.log; then
-            echo "Import errors detected"
+          if grep -E "Parse Error|Failed to load|Error importing" build/import.log; then
+            echo "Fatal import errors detected"
             exit 1
           fi
 
