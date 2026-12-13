@@ -11,6 +11,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -67,7 +68,7 @@ jobs:
             -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
 
-      - name: Generate Winter Taxi 0.4.1 project
+      - name: Generate Winter Taxi 0.4.2 project
         shell: bash
         run: |
           set -euo pipefail
@@ -78,7 +79,7 @@ jobs:
 
           [application]
           config/name="Winter Taxi Simulator"
-          config/description="Winter city taxi driving game with runtime scene diagnostics"
+          config/description="Winter city taxi driving game"
           run/main_scene="res://scenes/Main.tscn"
           config/icon="res://icon.svg"
 
@@ -106,7 +107,6 @@ jobs:
             <circle cx="39" cy="94" r="11" fill="#171c22"/>
             <circle cx="89" cy="94" r="11" fill="#171c22"/>
             <rect x="51" y="27" width="26" height="9" rx="3" fill="#f3c83c"/>
-            <text x="64" y="34" text-anchor="middle" font-size="7" font-family="Arial" fill="#26394c">TAXI</text>
           </svg>
           EOF
 
@@ -133,7 +133,7 @@ jobs:
           var scene_ready: bool = false
 
           func _ready() -> void:
-              print("[BOOT] Winter Taxi Simulator 0.4.1 starting")
+              print("[BOOT] Winter Taxi Simulator 0.4.2 starting")
               create_world()
               create_city()
               create_car()
@@ -203,6 +203,7 @@ jobs:
               var wet_asphalt := material(Color(0.29, 0.34, 0.40), 0.42, 0.12)
               var curb := material(Color(0.62, 0.68, 0.74), 0.92)
               var line_mat := material(Color(0.82, 0.86, 0.90), 0.8)
+
               add_plane(self, Vector2(260, 520), Vector3(0, -0.42, -145), snow)
               add_plane(self, Vector2(15, 500), Vector3(0, -0.12, -145), asphalt)
               add_plane(self, Vector2(12.8, 500), Vector3(0, -0.045, -145), wet_asphalt)
@@ -290,9 +291,11 @@ jobs:
               trunk.position = Vector3(x, 1.0, z)
               trunk.material_override = material(Color(0.29, 0.22, 0.17))
               add_child(trunk)
+
               for tier in range(3):
                   var crown := MeshInstance3D.new()
-                  var cm := ConeMesh.new()
+                  # CylinderMesh с нулевым верхним радиусом образует конус.
+                  var cm := CylinderMesh.new()
                   cm.top_radius = 0.0
                   cm.bottom_radius = 1.35 - float(tier) * 0.28
                   cm.height = 2.2
@@ -606,8 +609,8 @@ jobs:
           keystore/debug="$RUNNER_TEMP/debug.keystore"
           keystore/debug_user="androiddebugkey"
           keystore/debug_password="android"
-          version/code=7
-          version/name="0.4.1"
+          version/code=8
+          version/name="0.4.2"
           screen/immersive_mode=true
           EOF
 
@@ -627,9 +630,15 @@ jobs:
           "$GODOT_BIN" --headless --editor --path . --quit
 
       - name: Test main scene startup
+        shell: bash
         run: |
           set -euo pipefail
-          "$GODOT_BIN" --headless --path . --quit-after 3
+          mkdir -p build
+          "$GODOT_BIN" --headless --path . --quit-after 3 2>&1 | tee build/startup.log
+          if grep -E "SCRIPT ERROR|Parse Error|Failed to load script" build/startup.log; then
+            echo "GDScript errors detected!"
+            exit 1
+          fi
 
       - name: Export Android APK
         run: |
@@ -641,6 +650,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Winter-Taxi-Simulator-0.4.1
+          name: Winter-Taxi-Simulator-0.4.2
           path: build/WinterTaxiSimulator.apk
           if-no-files-found: error
