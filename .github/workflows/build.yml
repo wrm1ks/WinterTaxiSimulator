@@ -71,7 +71,7 @@ jobs:
             -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
 
-      - name: Generate Winter Taxi 0.2.2 project
+      - name: Generate Winter Taxi 0.3.0 project
         shell: bash
         run: |
           set -euo pipefail
@@ -87,7 +87,7 @@ jobs:
           [display]
           window/size/viewport_width=1280
           window/size/viewport_height=720
-          window/handheld/orientation=1
+          window/handheld/orientation=0
 
           [rendering]
           renderer/rendering_method="gl_compatibility"
@@ -109,6 +109,12 @@ jobs:
 
           var car: CharacterBody3D
           var speed_label: Label
+
+          var joystick_base: Panel
+          var joystick_knob: Panel
+          var joystick_touch_index: int = -1
+          var joystick_mouse_active: bool = false
+          var joystick_radius: float = 58.0
 
           func _ready() -> void:
               create_environment()
@@ -172,6 +178,11 @@ jobs:
 
               for x in [-8.0, 8.0]:
                   box(self, Vector3(2.0, 0.25, 400), Vector3(x, -0.02, -100), mat(Color(0.55, 0.60, 0.66)))
+
+              var snow_bank := mat(Color(0.91, 0.95, 0.99), 0.96)
+              for z in range(-285, 100, 18):
+                  box(self, Vector3(0.72, 0.38, 13.0), Vector3(-7.15, 0.22, float(z)), snow_bank)
+                  box(self, Vector3(0.72, 0.38, 13.0), Vector3(7.15, 0.22, float(z + 7)), snow_bank)
 
               var wall_colors := [
                   Color(0.48, 0.56, 0.66),
@@ -274,6 +285,15 @@ jobs:
               box(car, Vector3(1.95, 0.12, 0.55), Vector3(0, 0.76, -2.18), trim)
               box(car, Vector3(1.95, 0.12, 0.55), Vector3(0, 0.76, 2.18), trim)
 
+              box(car, Vector3(1.35, 0.16, 0.10), Vector3(0, 0.82, -2.25), chrome)
+              box(car, Vector3(0.95, 0.22, 0.10), Vector3(0, 0.54, -2.24), trim)
+              box(car, Vector3(1.72, 0.08, 0.10), Vector3(0, 0.22, -1.45), mat(Color(0.82, 0.12, 0.08), 0.4, 0.2))
+
+              box(car, Vector3(0.12, 0.16, 0.32), Vector3(-1.08, 1.10, -0.75), trim)
+              box(car, Vector3(0.12, 0.16, 0.32), Vector3(1.08, 1.10, -0.75), trim)
+              box(car, Vector3(0.12, 0.16, 0.32), Vector3(-1.08, 1.10, 0.75), trim)
+              box(car, Vector3(0.12, 0.16, 0.32), Vector3(1.08, 1.10, 0.75), trim)
+
               box(car, Vector3(0.42, 0.16, 0.08), Vector3(-0.65, 0.68, -2.23), mat(Color(1.0, 0.93, 0.72), 0.2))
               box(car, Vector3(0.42, 0.16, 0.08), Vector3(0.65, 0.68, -2.23), mat(Color(1.0, 0.93, 0.72), 0.2))
               box(car, Vector3(0.45, 0.18, 0.08), Vector3(-0.65, 0.68, 2.23), mat(Color(0.8, 0.04, 0.025)))
@@ -326,11 +346,104 @@ jobs:
               speed_label.add_theme_font_size_override("font_size", 25)
               panel.add_child(speed_label)
 
-              add_touch_button(layer, "◀", Vector2(35, 570), "left")
-              add_touch_button(layer, "▶", Vector2(145, 570), "right")
+              create_joystick(layer)
               add_touch_button(layer, "▲", Vector2(1050, 500), "accelerate")
               add_touch_button(layer, "▼", Vector2(1050, 610), "brake")
               add_touch_button(layer, "R", Vector2(920, 610), "reverse")
+
+          func create_joystick(layer: CanvasLayer) -> void:
+              joystick_base = Panel.new()
+              joystick_base.position = Vector2(35, 505)
+              joystick_base.size = Vector2(180, 180)
+              joystick_base.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+              var base_style := StyleBoxFlat.new()
+              base_style.bg_color = Color(0.08, 0.13, 0.19, 0.58)
+              base_style.border_color = Color(0.82, 0.91, 1.0, 0.75)
+              base_style.set_border_width_all(3)
+              base_style.set_corner_radius_all(90)
+              joystick_base.add_theme_stylebox_override("panel", base_style)
+              layer.add_child(joystick_base)
+
+              joystick_knob = Panel.new()
+              joystick_knob.size = Vector2(68, 68)
+              joystick_knob.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+              var knob_style := StyleBoxFlat.new()
+              knob_style.bg_color = Color(0.76, 0.88, 0.98, 0.94)
+              knob_style.border_color = Color(1, 1, 1, 0.95)
+              knob_style.set_border_width_all(2)
+              knob_style.set_corner_radius_all(34)
+              joystick_knob.add_theme_stylebox_override("panel", knob_style)
+              layer.add_child(joystick_knob)
+
+              reset_joystick()
+
+          func reset_joystick() -> void:
+              if is_instance_valid(joystick_knob) and is_instance_valid(joystick_base):
+                  joystick_knob.position = joystick_base.position + (joystick_base.size - joystick_knob.size) * 0.5
+
+              if is_instance_valid(car):
+                  car.set_steering(0.0)
+
+          func update_joystick(screen_pos: Vector2) -> void:
+              if not is_instance_valid(joystick_base) or not is_instance_valid(joystick_knob):
+                  return
+
+              var center: Vector2 = joystick_base.position + joystick_base.size * 0.5
+              var offset: Vector2 = screen_pos - center
+
+              if offset.length() > joystick_radius:
+                  offset = offset.normalized() * joystick_radius
+
+              joystick_knob.position = center + offset - joystick_knob.size * 0.5
+
+              if is_instance_valid(car):
+                  car.set_steering(offset.x / joystick_radius)
+
+          func _input(event: InputEvent) -> void:
+              if not is_instance_valid(joystick_base):
+                  return
+
+              var stick_rect: Rect2 = Rect2(joystick_base.position, joystick_base.size)
+
+              if event is InputEventScreenTouch:
+                  var touch := event as InputEventScreenTouch
+
+                  if touch.pressed and stick_rect.has_point(touch.position) and joystick_touch_index == -1:
+                      joystick_touch_index = touch.index
+                      update_joystick(touch.position)
+                      get_viewport().set_input_as_handled()
+
+                  elif not touch.pressed and touch.index == joystick_touch_index:
+                      joystick_touch_index = -1
+                      reset_joystick()
+                      get_viewport().set_input_as_handled()
+
+              elif event is InputEventScreenDrag:
+                  var drag := event as InputEventScreenDrag
+
+                  if drag.index == joystick_touch_index:
+                      update_joystick(drag.position)
+                      get_viewport().set_input_as_handled()
+
+              elif event is InputEventMouseButton:
+                  var mouse_button := event as InputEventMouseButton
+
+                  if mouse_button.button_index == MOUSE_BUTTON_LEFT:
+                      if mouse_button.pressed and stick_rect.has_point(mouse_button.position):
+                          joystick_mouse_active = true
+                          update_joystick(mouse_button.position)
+                          get_viewport().set_input_as_handled()
+
+                      elif not mouse_button.pressed and joystick_mouse_active:
+                          joystick_mouse_active = false
+                          reset_joystick()
+                          get_viewport().set_input_as_handled()
+
+              elif event is InputEventMouseMotion and joystick_mouse_active:
+                  update_joystick((event as InputEventMouseMotion).position)
+                  get_viewport().set_input_as_handled()
 
           func add_touch_button(layer: CanvasLayer, caption: String, pos: Vector2, control: String) -> void:
               var button := Button.new()
@@ -358,10 +471,9 @@ jobs:
           @export var rolling_resistance: float = 2.0
 
           var current_speed: float = 0.0
+          var steering_input: float = 0.0
 
           var controls: Dictionary = {
-              "left": false,
-              "right": false,
               "accelerate": false,
               "brake": false,
               "reverse": false
@@ -371,12 +483,16 @@ jobs:
               if controls.has(control):
                   controls[control] = pressed
 
+          func set_steering(value: float) -> void:
+              steering_input = clampf(value, -1.0, 1.0)
+
           func _physics_process(delta: float) -> void:
               var forward: bool = Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP) or bool(controls["accelerate"])
               var reverse: bool = Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN) or bool(controls["reverse"])
-              var left: bool = Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT) or bool(controls["left"])
-              var right: bool = Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT) or bool(controls["right"])
               var brake: bool = bool(controls["brake"])
+
+              var keyboard_steer: float = float(Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT)) - float(Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT))
+              var steer: float = keyboard_steer if absf(keyboard_steer) > 0.01 else steering_input
 
               if forward:
                   current_speed += acceleration * delta
@@ -390,9 +506,9 @@ jobs:
 
               current_speed = clampf(current_speed, -max_reverse_speed, max_forward_speed)
 
-              var steer: float = float(right) - float(left)
               if absf(current_speed) > 0.15:
-                  rotation.y += steer * steering_speed * delta * clampf(absf(current_speed) / 5.0, 0.2, 1.0) * signf(current_speed)
+                  var speed_factor: float = clampf(absf(current_speed) / 5.0, 0.2, 1.0)
+                  rotation.y += steer * steering_speed * delta * speed_factor * signf(current_speed)
 
               velocity = -global_transform.basis.z * current_speed
               move_and_slide()
@@ -431,8 +547,8 @@ jobs:
           keystore/debug="$RUNNER_TEMP/debug.keystore"
           keystore/debug_user="androiddebugkey"
           keystore/debug_password="android"
-          version/code=4
-          version/name="0.2.2"
+          version/code=5
+          version/name="0.3.0"
           screen/immersive_mode=true
           EOF
 
@@ -466,6 +582,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Winter-Taxi-Simulator-0.2.2
+          name: Winter-Taxi-Simulator-0.3.0
           path: build/WinterTaxiSimulator.apk
           if-no-files-found: error
