@@ -3,7 +3,8 @@ name: Build Winter Taxi Simulator 1.0 Ultra
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -11,6 +12,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -19,41 +21,101 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ -f WinterTaxiSimulator-1.0-source.zip ]; then
-            mkdir -p "$RUNNER_TEMP/wts-source"
-            unzip -oq WinterTaxiSimulator-1.0-source.zip -d "$RUNNER_TEMP/wts-source"
-            cp -a "$RUNNER_TEMP/wts-source/WinterTaxiSimulator-1.0/." .
+
+          SOURCE_ZIP="WinterTaxiSimulator-1.0-source.zip"
+
+          if [ ! -s "$SOURCE_ZIP" ]; then
+            echo "Source archive not found!"
+            exit 1
           fi
 
-      - name: Validate project and taxi model
+          mkdir -p "$RUNNER_TEMP/wts-source"
+
+          unzip -oq "$SOURCE_ZIP" \
+            -d "$RUNNER_TEMP/wts-source"
+
+          SOURCE_DIR="$RUNNER_TEMP/wts-source/WinterTaxiSimulator-1.0"
+
+          if [ ! -d "$SOURCE_DIR" ]; then
+            echo "Project folder not found in archive!"
+            find "$RUNNER_TEMP/wts-source" -maxdepth 3 -type f
+            exit 1
+          fi
+
+          cp -a "$SOURCE_DIR/." .
+
+      - name: Fix particle compatibility
         shell: bash
         run: |
           set -euo pipefail
+
+          test -s scripts/main.gd
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("scripts/main.gd")
+          code = path.read_text(encoding="utf-8")
+
+          old = "CPUParticles3D"
+          new = "GPUParticles3D"
+
+          count = code.count(old)
+
+          if count:
+              code = code.replace(old, new)
+              path.write_text(code, encoding="utf-8")
+              print(f"Fixed {count} particle node reference(s).")
+          else:
+              print("No CPU particle references found.")
+          PY
+
+      - name: Validate project files
+        shell: bash
+        run: |
+          set -euo pipefail
+
           test -s project.godot
           test -s scenes/Main.tscn
           test -s scripts/main.gd
           test -s scripts/player_car.gd
           test -s scripts/career_manager.gd
-          MODEL="assets/models/vaz2107_white_taxi_detailed.glb"
-          test -s "$MODEL" || { echo "Missing taxi model: $MODEL"; exit 1; }
+          test -s assets/models/vaz2107_white_taxi_detailed.glb
+          test -s export_presets.cfg
+
+          echo "Project files validated."
+
+      - name: Validate taxi model
+        shell: bash
+        run: |
+          set -euo pipefail
+
           python3 - <<'PY'
           import struct
           from pathlib import Path
-          p = Path("assets/models/vaz2107_white_taxi_detailed.glb")
-          data = p.read_bytes()
+
+          path = Path(
+              "assets/models/vaz2107_white_taxi_detailed.glb"
+          )
+
+          data = path.read_bytes()
+
           if len(data) < 20 or data[:4] != b"glTF":
               raise SystemExit("Invalid GLB header")
+
           version, size = struct.unpack_from("<II", data, 4)
+
           if version != 2 or size != len(data):
-              raise SystemExit(f"Invalid GLB: version={version}, declared={size}, actual={len(data)}")
-          print(f"Taxi GLB OK: {len(data)} bytes")
+              raise SystemExit("Invalid GLB file")
+
+          print(f"Taxi model OK: {len(data)} bytes")
           PY
 
       - name: Install Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
       - name: Configure Android SDK
         uses: android-actions/setup-android@v4
@@ -64,52 +126,105 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses || true
-          sdkmanager --sdk_root="$ANDROID_HOME" \
-            "platform-tools" "build-tools;34.0.0" "platforms;android-34" \
-            "cmdline-tools;latest" "cmake;3.10.2.4988404" "ndk;23.2.8568313"
 
-      - name: Install Godot 4.4.1 and export templates
+          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses || true
+
+          sdkmanager --sdk_root="$ANDROID_HOME" \
+            "platform-tools" \
+            "build-tools;34.0.0" \
+            "platforms;android-34" \
+            "cmdline-tools;latest" \
+            "cmake;3.10.2.4988404" \
+            "ndk;23.2.8568313"
+
+      - name: Install Godot 4.4.1
         shell: bash
         run: |
           set -euo pipefail
-          V=4.4.1
-          mkdir -p "$HOME/godot" "$HOME/.local/share/godot/export_templates/$V.stable"
-          wget -q "https://github.com/godotengine/godot/releases/download/$V-stable/Godot_v${V}-stable_linux.x86_64.zip" -O "$HOME/godot/godot.zip"
-          unzip -q "$HOME/godot/godot.zip" -d "$HOME/godot"
-          chmod +x "$HOME/godot/Godot_v${V}-stable_linux.x86_64"
-          wget -q "https://github.com/godotengine/godot/releases/download/$V-stable/Godot_v${V}-stable_export_templates.tpz" -O "$HOME/godot/templates.tpz"
+
+          VERSION="4.4.1"
+
+          mkdir -p "$HOME/godot"
+          mkdir -p "$HOME/.local/share/godot/export_templates/$VERSION.stable"
+
+          wget -q \
+            "https://github.com/godotengine/godot/releases/download/$VERSION-stable/Godot_v${VERSION}-stable_linux.x86_64.zip" \
+            -O "$HOME/godot/godot.zip"
+
+          unzip -q "$HOME/godot/godot.zip" \
+            -d "$HOME/godot"
+
+          chmod +x \
+            "$HOME/godot/Godot_v${VERSION}-stable_linux.x86_64"
+
+          wget -q \
+            "https://github.com/godotengine/godot/releases/download/$VERSION-stable/Godot_v${VERSION}-stable_export_templates.tpz" \
+            -O "$HOME/godot/templates.tpz"
+
           mkdir -p "$HOME/godot/templates"
-          unzip -q "$HOME/godot/templates.tpz" -d "$HOME/godot/templates"
-          cp -a "$HOME/godot/templates/templates/." "$HOME/.local/share/godot/export_templates/$V.stable/"
-          echo "GODOT_BIN=$HOME/godot/Godot_v${V}-stable_linux.x86_64" >> "$GITHUB_ENV"
+
+          unzip -q "$HOME/godot/templates.tpz" \
+            -d "$HOME/godot/templates"
+
+          cp -a \
+            "$HOME/godot/templates/templates/." \
+            "$HOME/.local/share/godot/export_templates/$VERSION.stable/"
+
+          echo "GODOT_BIN=$HOME/godot/Godot_v${VERSION}-stable_linux.x86_64" >> "$GITHUB_ENV"
 
       - name: Create Android debug keystore
+        shell: bash
         run: |
-          keytool -genkeypair -v -keystore "$RUNNER_TEMP/debug.keystore" -storetype JKS \
-            -storepass android -alias androiddebugkey -keypass android -keyalg RSA \
-            -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          set -euo pipefail
+
+          keytool -genkeypair -v \
+            -keystore "$RUNNER_TEMP/debug.keystore" \
+            -storetype JKS \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
 
       - name: Configure Godot Android paths
         shell: bash
         run: |
+          set -euo pipefail
+
           mkdir -p "$HOME/.config/godot"
-          cat > "$HOME/.config/godot/editor_settings-4.4.tres" <<EOF2
+
+          cat > "$HOME/.config/godot/editor_settings-4.4.tres" <<EOF
           [gd_resource type="EditorSettings" format=3]
+
           [resource]
           export/android/android_sdk_path = "$ANDROID_HOME"
           export/android/java_sdk_path = "$JAVA_HOME"
-          EOF2
-          sed -i "s|keystore/debug=\"\"|keystore/debug=\"$RUNNER_TEMP/debug.keystore\"|" export_presets.cfg
+          EOF
+
+          sed -i \
+            "s|keystore/debug=\"\"|keystore/debug=\"$RUNNER_TEMP/debug.keystore\"|" \
+            export_presets.cfg
 
       - name: Import Godot project
         shell: bash
         run: |
           set -euo pipefail
+
           mkdir -p build
-          "$GODOT_BIN" --headless --editor --path . --quit 2>&1 | tee build/import.log
-          if grep -E "Parse Error|Failed to load|Error importing|SCRIPT ERROR" build/import.log; then
-            echo "Godot import reported errors"
+
+          "$GODOT_BIN" \
+            --headless \
+            --editor \
+            --path . \
+            --quit \
+            2>&1 | tee build/import.log
+
+          if grep -E \
+            "Parse Error|Failed to load|Error importing|SCRIPT ERROR" \
+            build/import.log; then
+            echo "Godot import failed."
             exit 1
           fi
 
@@ -117,9 +232,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          "$GODOT_BIN" --headless --path . --quit-after 8 2>&1 | tee build/startup.log
-          if grep -E "SCRIPT ERROR|Parse Error|Failed to load|Invalid call|Invalid set index" build/startup.log; then
-            echo "Startup errors detected"
+
+          "$GODOT_BIN" \
+            --headless \
+            --path . \
+            --quit-after 8 \
+            2>&1 | tee build/startup.log
+
+          if grep -E \
+            "SCRIPT ERROR|Parse Error|Failed to load|Invalid call|Invalid set index|Invalid assignment" \
+            build/startup.log; then
+            echo "Startup errors detected."
             exit 1
           fi
 
@@ -127,7 +250,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          "$GODOT_BIN" --headless --verbose --path . --export-debug "Android" build/WinterTaxiSimulator-1.0.0.apk 2>&1 | tee build/export.log
+
+          "$GODOT_BIN" \
+            --headless \
+            --verbose \
+            --path . \
+            --export-debug "Android" \
+            build/WinterTaxiSimulator-1.0.0.apk \
+            2>&1 | tee build/export.log
+
           test -s build/WinterTaxiSimulator-1.0.0.apk
 
       - name: Upload APK
