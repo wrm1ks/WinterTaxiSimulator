@@ -3,7 +3,7 @@ name: Build Winter Taxi Simulator APK
 on:
   workflow_dispatch:
   push:
-    branches: [ "main" ]
+    branches: ["main"]
 
 permissions:
   contents: read
@@ -11,11 +11,12 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Java and Android SDK
+      - name: Install Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -23,6 +24,8 @@ jobs:
 
       - name: Configure Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Install Android packages
         run: |
@@ -34,17 +37,20 @@ jobs:
         run: |
           set -euo pipefail
           GODOT_VERSION="4.4.1"
+
           wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip" -O godot.zip
           unzip -q godot.zip -d godot-bin
+
           GODOT_BIN="$(find godot-bin -type f -name 'Godot_v*' | head -n 1)"
           sudo install -m 0755 "$GODOT_BIN" /usr/local/bin/godot
 
           wget -q "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz" -O templates.tpz
+
           mkdir -p "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
           unzip -q templates.tpz -d templates-unpacked
           cp -a templates-unpacked/templates/. "$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable/"
 
-      - name: Generate Godot project from this workflow
+      - name: Generate Godot project
         shell: bash
         run: |
           set -euo pipefail
@@ -102,6 +108,7 @@ jobs:
               var world := WorldEnvironment.new()
               var env := Environment.new()
               env.background_mode = Environment.BG_SKY
+
               var sky := Sky.new()
               var sky_mat := ProceduralSkyMaterial.new()
               sky_mat.sky_top_color = Color(0.20, 0.34, 0.50)
@@ -109,6 +116,7 @@ jobs:
               sky_mat.ground_bottom_color = Color(0.40, 0.48, 0.55)
               sky_mat.ground_horizon_color = Color(0.72, 0.80, 0.87)
               sky.sky_material = sky_mat
+
               env.sky = sky
               env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
               env.ambient_light_color = Color(0.68, 0.76, 0.86)
@@ -145,6 +153,7 @@ jobs:
 
           func _add_windows(x: float, h: float, z: float) -> void:
               var window_material := _material(Color(0.12, 0.20, 0.28), 0.25)
+
               for floor_index in range(1, int(h / 3.0)):
                   for column in range(4):
                       var win := MeshInstance3D.new()
@@ -160,12 +169,14 @@ jobs:
               var car := CharacterBody3D.new()
               car.name = "Taxi"
               car.set_script(CarScript)
+
               var collision := CollisionShape3D.new()
               var shape := BoxShape3D.new()
               shape.size = Vector3(2.0, 1.25, 4.2)
               collision.shape = shape
               collision.position.y = 0.55
               car.add_child(collision)
+
               car.position = Vector3(0, 0.7, 24)
               add_child(car)
               _build_car_visual(car)
@@ -181,6 +192,7 @@ jobs:
               _car_box(car, Vector3(0, 0.45, 0), Vector3(2.0, 0.65, 4.2), Color(0.82, 0.84, 0.86))
               _car_box(car, Vector3(0, 1.0, -0.25), Vector3(1.65, 0.75, 2.05), Color(0.12, 0.20, 0.27))
               _car_box(car, Vector3(0, 1.4, 0.05), Vector3(0.75, 0.16, 0.42), Color(0.96, 0.70, 0.08))
+
               for x in [-1.0, 1.0]:
                   for z in [-1.35, 1.35]:
                       var wheel := MeshInstance3D.new()
@@ -205,10 +217,12 @@ jobs:
 
           func _box(label: String, pos: Vector3, size: Vector3, color: Color, collision: bool) -> void:
               var parent: Node3D = self
+
               if collision:
                   var body := StaticBody3D.new()
                   body.name = label
                   add_child(body)
+
                   var collider := CollisionShape3D.new()
                   var box_shape := BoxShape3D.new()
                   box_shape.size = size
@@ -216,6 +230,7 @@ jobs:
                   collider.position = pos
                   body.add_child(collider)
                   parent = body
+
               var instance := MeshInstance3D.new()
               var mesh := BoxMesh.new()
               mesh.size = size
@@ -233,10 +248,12 @@ jobs:
           func _create_touch_ui() -> void:
               var layer := CanvasLayer.new()
               add_child(layer)
+
               var title_panel := PanelContainer.new()
               title_panel.position = Vector2(18, 18)
               title_panel.custom_minimum_size = Vector2(260, 54)
               layer.add_child(title_panel)
+
               var title := Label.new()
               title.text = "WINTER TAXI  •  ALPHA 0.1.0"
               title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -283,6 +300,7 @@ jobs:
                   forward_speed = move_toward(forward_speed, 0.0, DRAG * delta)
 
               var steering := float(right) - float(left)
+
               if absf(forward_speed) > 0.5:
                   rotation.y -= steering * STEER_SPEED * delta * clampf(absf(forward_speed) / 8.0, 0.25, 1.0)
 
@@ -295,7 +313,6 @@ jobs:
 
           cat > export_presets.cfg <<'GODOT_EXPORT'
           [preset.0]
-
           name="Android"
           platform="Android"
           runnable=true
@@ -311,7 +328,6 @@ jobs:
           encrypt_directory=false
 
           [preset.0.options]
-
           custom_template/debug=""
           custom_template/release=""
           gradle_build/use_gradle_build=false
